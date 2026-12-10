@@ -1,0 +1,352 @@
+package applecontainer_test
+
+import (
+	"flag"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/go-cmp/cmp"
+
+	"k8c.io/agent-sandbox/internal/applecontainer"
+	"k8c.io/agent-sandbox/internal/config"
+	"k8c.io/agent-sandbox/internal/labels"
+	"k8c.io/agent-sandbox/internal/mounts"
+	"k8c.io/agent-sandbox/internal/project"
+	"k8c.io/agent-sandbox/internal/sandbox"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+func golden(t *testing.T, name string, args []string) {
+	t.Helper()
+	got := strings.Join(args, "\n") + "\n"
+	path := filepath.Join("testdata", name+".golden")
+	if *update {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(string(want), got); diff != "" {
+		t.Errorf("%s mismatch (-want +got):\n%s", path, diff)
+	}
+}
+
+// macOS paths: $HOME is /Users/u and the session uid is the Mac user's.
+const (
+	home    = "/Users/u"
+	dataDir = "/Users/u/.local/share/agent-sandbox"
+)
+
+func lowerFixture(t *testing.T, deny []string, cfg config.Config) (project.Project, applecontainer.Input) {
+	t.Helper()
+	p := project.Project{Root: "/Users/u/src/proj", HasGit: true, ID: "proj-1a2b3c4d"}
+	plan, err := mounts.Build(mounts.Input{
+		Root:   p.Root,
+		Deny:   deny,
+		ID:     p.ID,
+		Home:   home,
+		Binary: dataDir + "/bin/0123456789abcdef/agent-sandbox",
+		Config: cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{
+		p.Root:                            true, // dir
+		p.Root + "/.git":                  true,
+		p.Root + "/.agent-sandbox":        true,
+		p.Root + "/.envrc":                false,
+		"/Users/u/.kube/kind.yaml":        false,
+		"/Users/u/.kube/other.yaml":       false,
+		dataDir + "/bin/0123456789abcdef": true,
+	}
+	return p, applecontainer.Input{
+		Container: project.ContainerName(p.ID, "default"),
+		Labels:    labels.Container(p, "default", "ro", "feedface", "beef"),
+		Resources: cfg.Resources,
+		Plan:      plan,
+		Image:     "localhost/agent-sandbox-base:0123456789abcdef",
+		Command:   applecontainer.InitCommand(cfg, 502, nil, project.Hostname(p.Root), "192.168.65.1", applecontainer.GuestBinds{}),
+		DataDir:   dataDir,
+		Stat: func(path string) (bool, error) {
+			isDir, ok := kinds[path]
+			if !ok {
+				t.Fatalf("unexpected Stat(%q)", path)
+			}
+			return isDir, nil
+		},
+	}
+}
+
+func TestLowerGoldenRO(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Caches = []string{"go"}
+	p, in := lowerFixture(t, []string{".git", ".agent-sandbox"}, cfg)
+	args, binds, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(binds.Ro) != 0 || len(binds.RoFrom) != 0 || len(args.Staged) != 0 {
+		t.Errorf("unexpected binds/staged: %+v %+v", binds, args.Staged)
+	}
+	if args.Args[3] != project.ContainerName(p.ID, "default") {
+		t.Errorf("name = %q", args.Args[3])
+	}
+	golden(t, "run-ro", args.Args)
+}
+
+func TestLowerFileOverlays(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Mounts = []config.Mount{{Src: "/Users/u/.kube/kind.yaml", Dst: "/Users/u/.kube/config", RO: true}}
+	_, in := lowerFixture(t, []string{".git", ".envrc"}, cfg)
+	args, binds, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A deny-list file inside the project is bound read-only inside the
+	// guest; Apple cannot mount single files from the host.
+	if diff := cmp.Diff([]string{"/Users/u/src/proj/.envrc"}, binds.Ro); diff != "" {
+		t.Errorf("Ro binds (-want +got):\n%s", diff)
+	}
+	for _, a := range args.Args {
+		if strings.Contains(a, ".envrc") {
+			t.Errorf("project file overlay mounted from the host: %q", a)
+		}
+	}
+	// A read-only file mount outside the project is staged as a directory
+	// under /run/asb-files and bound over its destination by _init.
+	staging := dataDir + "/staged/asb-proj-1a2b3c4d-default/0"
+	if diff := cmp.Diff([]applecontainer.Staged{{Src: "/Users/u/.kube/kind.yaml", Path: staging + "/kind.yaml"}}, args.Staged); diff != "" {
+		t.Errorf("Staged (-want +got):\n%s", diff)
+	}
+	wantArgs := []string{"--mount", "type=bind,source=" + staging + ",target=/run/asb-files/0,readonly"}
+	if !containsSeq(args.Args, wantArgs) {
+		t.Errorf("run argv lacks %q:\n%q", wantArgs, args.Args)
+	}
+	if diff := cmp.Diff([]string{"/run/asb-files/0/kind.yaml:/Users/u/.kube/config"}, binds.RoFrom); diff != "" {
+		t.Errorf("RoFrom (-want +got):\n%s", diff)
+	}
+}
+
+// A read-write file mount shares the file's real parent directory, which
+// _init detaches after binding the file: writes reach the host file itself,
+// as through a podman single-file bind mount, and siblings stay out of
+// sessions. Two files in one directory share it once.
+func TestLowerRWFileMount(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Mounts = []config.Mount{
+		{Src: "/Users/u/.kube/kind.yaml", Dst: "/Users/u/.kube/config"},
+		{Src: "/Users/u/.kube/other.yaml", Dst: "/Users/u/.kube/other"},
+	}
+	_, in := lowerFixture(t, []string{".git"}, cfg)
+	in.Resolve = func(p string) (string, error) { return p, nil }
+	args, binds, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args.Staged) != 0 {
+		t.Errorf("read-write files staged: %+v", args.Staged)
+	}
+	wantArgs := []string{"--mount", "type=bind,source=/Users/u/.kube,target=/run/asb-shares/0"}
+	if !containsSeq(args.Args, wantArgs) {
+		t.Errorf("run argv lacks %q:\n%q", wantArgs, args.Args)
+	}
+	if n := strings.Count(strings.Join(args.Args, " "), "/run/asb-shares/"); n != 1 {
+		t.Errorf("parent shared %d times", n)
+	}
+	want := applecontainer.GuestBinds{
+		RwFrom: []string{"/run/asb-shares/0/kind.yaml:/Users/u/.kube/config", "/run/asb-shares/0/other.yaml:/Users/u/.kube/other"},
+		Detach: []string{"/run/asb-shares/0"},
+	}
+	if diff := cmp.Diff(want, binds); diff != "" {
+		t.Errorf("binds (-want +got):\n%s", diff)
+	}
+	cmd := applecontainer.InitCommand(cfg, 502, nil, "asb-proj", "192.168.65.1", binds)
+	for _, a := range []string{"--bind-from=/run/asb-shares/0/kind.yaml:/Users/u/.kube/config", "--detach=/run/asb-shares/0"} {
+		if !slices.Contains(cmd, a) {
+			t.Errorf("init command lacks %s: %q", a, cmd)
+		}
+	}
+}
+
+// A symlinked source shares the directory of the file it points to.
+func TestLowerRWFileMountResolvesSymlinks(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Mounts = []config.Mount{{Src: "/Users/u/.kube/kind.yaml", Dst: "/Users/u/.kube/config"}}
+	_, in := lowerFixture(t, []string{".git"}, cfg)
+	in.Resolve = func(p string) (string, error) { return "/Users/u/dotfiles/kube/kind.yaml", nil }
+	args, binds, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsSeq(args.Args, []string{"--mount", "type=bind,source=/Users/u/dotfiles/kube,target=/run/asb-shares/0"}) {
+		t.Errorf("run argv: %q", args.Args)
+	}
+	if diff := cmp.Diff([]string{"/run/asb-shares/0/kind.yaml:/Users/u/.kube/config"}, binds.RwFrom); diff != "" {
+		t.Errorf("RwFrom (-want +got):\n%s", diff)
+	}
+}
+
+func containsSeq(haystack, needle []string) bool {
+	for i := 0; i+len(needle) <= len(haystack); i++ {
+		if slices.Equal(haystack[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestExecArgsGolden(t *testing.T) {
+	golden(t, "exec-tty", applecontainer.ExecArgs(sandbox.ExecInput{
+		Container: "asb-proj-1a2b3c4d-default",
+		UID:       502,
+		GID:       20,
+		Workdir:   "/Users/u/src/proj/pkg",
+		TTY:       true,
+		Env:       []string{"A=b", "FOO=bar", "GOMODCACHE=/cache/go-mod", "GOCACHE=/cache/go-build"},
+		Cmd:       []string{"claude", "--help"},
+	}))
+}
+
+func TestExecArgsSecretNames(t *testing.T) {
+	golden(t, "exec-env", applecontainer.ExecArgs(sandbox.ExecInput{
+		Container:   "asb-proj-1a2b3c4d-default",
+		UID:         502,
+		GID:         20,
+		Workdir:     "/Users/u/src/proj/pkg",
+		TTY:         true,
+		Env:         []string{"A=b"},
+		SecretNames: []string{"CLAUDE_CODE_OAUTH_TOKEN", "OPENCODE_API_KEY"},
+		Cmd:         []string{"claude"},
+	}))
+}
+
+// Worktree mode: the main .git is a read-only bind with narrow writable
+// openings, and every read-only file inside a host bind (commondir, gitdir,
+// config.worktree, the worktree .git file) is a guest bind.
+func TestLowerWorktree(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Git = "worktree"
+	cfg.Caches = []string{"go"}
+	root := "/Users/u/src/proj"
+	wt := "/Users/u/.local/share/agent-sandbox/worktrees/proj-1a2b3c4d/wt"
+	gitDir := root + "/.git"
+	admin := gitDir + "/worktrees/wt"
+	p := project.Project{Root: root, HasGit: true, ID: "proj-1a2b3c4d"}
+	plan, err := mounts.Build(mounts.Input{
+		Root:     wt,
+		Deny:     []string{".git", ".agent-sandbox"},
+		Worktree: &mounts.GitMount{GitDir: gitDir, AdminDir: admin, ConfigWorktree: true},
+		ID:       p.ID,
+		Home:     home,
+		Binary:   dataDir + "/bin/0123456789abcdef/agent-sandbox",
+		Config:   cfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{
+		wt: true, wt + "/.git": false, wt + "/.agent-sandbox": true,
+		gitDir: true, gitDir + "/objects": true,
+		gitDir + "/objects/pack": true, gitDir + "/objects/info": true,
+		gitDir + "/refs/heads/asb": true, gitDir + "/logs/refs/heads/asb": true,
+		admin: true, admin + "/commondir": false, admin + "/gitdir": false,
+		admin + "/config.worktree":        false,
+		dataDir + "/bin/0123456789abcdef": true,
+	}
+	in := applecontainer.Input{
+		Container: project.ContainerName(p.ID, "wt"),
+		Labels:    labels.Container(p, "wt", "worktree", "feedface", "beef"),
+		Resources: cfg.Resources,
+		Plan:      plan,
+		Image:     "localhost/agent-sandbox-base:0123456789abcdef",
+		Command:   []string{"_init"},
+		DataDir:   dataDir,
+		Stat: func(path string) (bool, error) {
+			isDir, ok := kinds[path]
+			if !ok {
+				t.Fatalf("unexpected Stat(%q)", path)
+			}
+			return isDir, nil
+		},
+	}
+	in.Command = applecontainer.InitCommand(cfg, 502, nil, project.Hostname(p.Root), "192.168.65.1", applecontainer.GuestBinds{})
+	args, binds, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBinds := []string{wt + "/.git", admin + "/commondir", admin + "/gitdir", admin + "/config.worktree"}
+	if diff := cmp.Diff(wantBinds, binds.Ro); diff != "" {
+		t.Errorf("Ro binds (-want +got):\n%s", diff)
+	}
+	if len(binds.RoFrom) != 0 || len(args.Staged) != 0 {
+		t.Errorf("unexpected staged/from: %+v %+v", args.Staged, binds.RoFrom)
+	}
+	golden(t, "run-worktree", args.Args)
+}
+
+func TestPrepareStaged(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "kind.yaml")
+	if err := os.WriteFile(src, []byte("apiVersion: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(dir, "staged", "c", "0")
+	st := []applecontainer.Staged{{Src: src, Path: filepath.Join(staging, "kind.yaml")}}
+	if err := applecontainer.PrepareStaged(dir, "c", st); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(st[0].Path)
+	if err != nil || string(b) != "apiVersion: v1\n" {
+		t.Errorf("staged copy = %q, %v", b, err)
+	}
+	if fi, _ := os.Stat(st[0].Path); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", fi.Mode())
+	}
+	// A stale file from an earlier container with the same name is removed.
+	stale := filepath.Join(filepath.Dir(st[0].Path), "stale")
+	if err := os.WriteFile(stale, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applecontainer.PrepareStaged(dir, "c", st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Error("stale staging file survived")
+	}
+}
+
+// Apple container has no --hostname; _init sets the same hostname podman's
+// --hostname gives a Linux sandbox (asb-<project directory>).
+func TestInitCommandSetsLinuxHostname(t *testing.T) {
+	cfg := config.Defaults()
+	cmd := applecontainer.InitCommand(cfg, 502, nil, "asb-my-project", "192.168.65.1", applecontainer.GuestBinds{})
+	if !slices.Contains(cmd, "--hostname=asb-my-project") {
+		t.Errorf("init command lacks --hostname: %q", cmd)
+	}
+}
+
+// Every sandbox runs on its own network, named after its container, and
+// _init gets that network's gateway as its only DNS forwarder.
+func TestLowerUsesTheSandboxNetwork(t *testing.T) {
+	_, in := lowerFixture(t, []string{".git", ".agent-sandbox"}, config.Defaults())
+	args, _, err := applecontainer.Lower(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(args.Args, "--network")
+	if i < 0 || args.Args[i+1] != in.Container {
+		t.Errorf("--network = %q, want the container name %q", args.Args, in.Container)
+	}
+	if !slices.Contains(in.Command, "--vmnet-gateway=192.168.65.1") {
+		t.Errorf("init command lacks --vmnet-gateway: %q", in.Command)
+	}
+}

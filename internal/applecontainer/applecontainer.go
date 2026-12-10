@@ -1,0 +1,727 @@
+// Package applecontainer is a thin wrapper around Apple's `container` CLI
+// (macOS 26+, Apple silicon, one lightweight VM per container). It
+// implements engine.Engine; the argv builders and mount lowering live in
+// lower.go so they stay pure and golden-testable.
+package applecontainer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8c.io/agent-sandbox/internal/engine"
+	"k8c.io/agent-sandbox/internal/initd"
+	"k8c.io/agent-sandbox/internal/labels"
+)
+
+// BinaryPath is where the sandbox binary is mounted in Apple containers.
+// The plan's lowering mounts a staged directory read-only here.
+const BinaryPath = "/opt/agent-sandbox/bin/agent-sandbox"
+
+// MinVersion is the oldest Apple container CLI this code was verified
+// against; the spec records 1.7.1.
+const MinVersion = "1.7.0"
+
+// Client implements engine.Engine on top of a Runner.
+type Client struct {
+	R engine.Runner
+
+	// HostOS, HostArch and HostVersion default to runtime.GOOS/GOARCH and
+	// `sw_vers -productVersion`; tests set them.
+	HostOS      string
+	HostArch    string
+	HostVersion string
+}
+
+var _ engine.Engine = Client{}
+
+// Name implements engine.Engine.
+func (c Client) Name() string { return "container" }
+
+func (c Client) hostOS() string {
+	if c.HostOS != "" {
+		return c.HostOS
+	}
+	return runtime.GOOS
+}
+
+func (c Client) hostArch() string {
+	if c.HostArch != "" {
+		return c.HostArch
+	}
+	return runtime.GOARCH
+}
+
+func (c Client) hostVersion() (string, error) {
+	if c.HostVersion != "" {
+		return c.HostVersion, nil
+	}
+	out, err := exec.Command("sw_vers", "-productVersion").Output()
+	if err != nil {
+		return "", fmt.Errorf("reading the macOS version with sw_vers: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// HostInfo is the runtime's host state for doctor and setup. It never starts
+// the service.
+type HostInfo struct {
+	OS, Arch, OSVersion string
+	OSVersionErr        error
+	Path, Version       string
+	VersionErr          error
+	ServiceRunning      bool
+	AppRoot             string
+}
+
+// Host probes the CLI version, service status and app root through the
+// wrapper. It makes no changes.
+func (c Client) Host(ctx context.Context) HostInfo {
+	info := HostInfo{OS: c.hostOS(), Arch: c.hostArch()}
+	info.OSVersion, info.OSVersionErr = c.hostVersion()
+	info.Path, _ = exec.LookPath("container")
+	if out, err := c.R.Output(ctx, "system", "version", "--format", "json"); err != nil {
+		info.VersionErr = err
+	} else {
+		var versions []struct {
+			AppName string `json:"appName"`
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(out, &versions); err != nil {
+			info.VersionErr = fmt.Errorf("parsing container system version: %w", err)
+		} else {
+			for _, v := range versions {
+				if v.AppName == "container" {
+					info.Version = v.Version
+				}
+			}
+			if info.Version == "" {
+				info.VersionErr = errors.New("container system version did not report the container CLI version")
+			}
+		}
+	}
+	var status struct {
+		Status string `json:"status"`
+		Paths  struct {
+			AppRoot string `json:"appRoot"`
+		} `json:"paths"`
+		Host struct {
+			Architecture    string `json:"architecture"`
+			OperatingSystem string `json:"operatingSystem"`
+		} `json:"host"`
+	}
+	if out, err := c.R.Output(ctx, "system", "status", "--format", "json"); err == nil {
+		if json.Unmarshal(out, &status) == nil {
+			info.ServiceRunning = status.Status == "running"
+			info.AppRoot = status.Paths.AppRoot
+			if status.Host.Architecture != "" {
+				info.Arch = status.Host.Architecture
+			}
+			if status.Host.OperatingSystem != "" && info.OSVersion == "" {
+				info.OSVersion = status.Host.OperatingSystem
+			}
+		}
+	}
+	return info
+}
+
+// Check implements engine.Engine: macOS >= 26, Apple silicon, container CLI
+// >= 1.7.0 and a running service. It never starts the service implicitly.
+func (c Client) Check(ctx context.Context) error {
+	info := c.Host(ctx)
+	if info.OS != "darwin" || info.Arch != "arm64" {
+		return fmt.Errorf("this build runs on %s/%s; Apple container requires macOS on Apple silicon", info.OS, info.Arch)
+	}
+	if info.OSVersionErr != nil {
+		return info.OSVersionErr
+	}
+	if n, ok := majorVersion(info.OSVersion); !ok || n < 26 {
+		return fmt.Errorf("macOS %s is too old; Apple container requires macOS 26 or newer", info.OSVersion)
+	}
+	if info.VersionErr != nil {
+		return fmt.Errorf("container is missing or not working: %w", info.VersionErr)
+	}
+	if !atLeast(info.Version, MinVersion) {
+		return fmt.Errorf("container %s is too old; agent-sandbox needs %s or newer", info.Version, MinVersion)
+	}
+	if !info.ServiceRunning {
+		return errors.New("the container service is not running; start it with 'container system start'")
+	}
+	return nil
+}
+
+// Start runs `container system start` through the wrapper, attached to stdio.
+// It is the one runtime action setup may take after an explicit yes.
+func (c Client) Start(ctx context.Context, stdio engine.Stdio) error {
+	code, err := c.R.Stream(ctx, stdio, "system", "start")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("container system start exited %d", code)
+	}
+	return nil
+}
+
+// majorVersion parses "26.7.3" or "Version 26.7.3 (Build ...)".
+func majorVersion(v string) (int, bool) {
+	for _, f := range strings.Fields(v) {
+		if n, err := strconv.Atoi(strings.Split(f, ".")[0]); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// atLeast reports whether version v is >= want, comparing major.minor.
+func atLeast(v, want string) bool {
+	parse := func(s string) (int, int, bool) {
+		parts := strings.SplitN(s, ".", 3)
+		if len(parts) < 2 {
+			return 0, 0, false
+		}
+		maj, err1 := strconv.Atoi(parts[0])
+		min, err2 := strconv.Atoi(parts[1])
+		return maj, min, err1 == nil && err2 == nil
+	}
+	vmaj, vmin, ok := parse(v)
+	if !ok {
+		return false
+	}
+	wmaj, wmin, ok := parse(want)
+	if !ok {
+		return false
+	}
+	return vmaj > wmaj || (vmaj == wmaj && vmin >= wmin)
+}
+
+type imageJSON struct {
+	ID            string `json:"id"`
+	Configuration struct {
+		Name string `json:"name"`
+	} `json:"configuration"`
+	Variants []struct {
+		Config struct {
+			Config struct {
+				Labels map[string]string `json:"Labels"`
+			} `json:"config"`
+		} `json:"config"`
+	} `json:"variants"`
+}
+
+func (im imageJSON) labels() map[string]string {
+	if len(im.Variants) == 0 {
+		return nil
+	}
+	return im.Variants[0].Config.Config.Labels
+}
+
+type containerJSON struct {
+	ID            string `json:"id"`
+	Configuration struct {
+		Labels map[string]string `json:"labels"`
+		Image  struct {
+			Reference string `json:"reference"`
+		} `json:"image"`
+		Mounts []struct {
+			Destination string `json:"destination"`
+		} `json:"mounts"`
+	} `json:"configuration"`
+	Status struct {
+		State       string `json:"state"`
+		StartedDate string `json:"startedDate"`
+		ExitCode    *int   `json:"exitCode"`
+	} `json:"status"`
+}
+
+func (c containerJSON) engineContainer() engine.Container {
+	out := engine.Container{
+		ID:     c.ID,
+		Names:  []string{c.ID},
+		State:  c.Status.State,
+		Labels: c.Configuration.Labels,
+	}
+	if c.Status.ExitCode != nil {
+		out.ExitCode = *c.Status.ExitCode
+	}
+	if t, err := time.Parse(time.RFC3339, c.Status.StartedDate); err == nil {
+		out.StartedAt = t.Unix()
+	}
+	return out
+}
+
+type volumeJSON struct {
+	ID            string `json:"id"`
+	Configuration struct {
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
+	} `json:"configuration"`
+}
+
+// listJSON runs a `list --format json` style command and decodes it.
+func (c Client) listJSON(ctx context.Context, args []string, v any) error {
+	out, err := c.R.Output(ctx, args...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(out, v); err != nil {
+		return fmt.Errorf("parsing container %s output: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// matches reports whether got carries every label in want.
+func matches(got, want map[string]string) bool {
+	for k, v := range want {
+		if got[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// ListContainers implements engine.Engine. The CLI has no --filter, so the
+// labels are matched client-side.
+func (c Client) ListContainers(ctx context.Context, want map[string]string) ([]engine.Container, error) {
+	var raw []containerJSON
+	if err := c.listJSON(ctx, []string{"list", "--all", "--format", "json"}, &raw); err != nil {
+		return nil, err
+	}
+	var out []engine.Container
+	for _, cj := range raw {
+		if !matches(cj.Configuration.Labels, want) {
+			continue
+		}
+		ec := cj.engineContainer()
+		if ec.State == "stopped" && cj.Status.ExitCode == nil {
+			ec.ExitCode = c.exitFromLogs(ctx, cj.ID)
+		}
+		out = append(out, ec)
+	}
+	return out, nil
+}
+
+// exitFromLogs reads a stopped container's exit code from _init's last log
+// line (initd.ExitMarker): Apple's CLI does not report it. Without the line
+// (_init was killed) or the logs, the code is engine.ExitUnknown.
+func (c Client) exitFromLogs(ctx context.Context, id string) int {
+	logs, err := c.R.Output(ctx, "logs", id)
+	if err != nil {
+		return engine.ExitUnknown
+	}
+	if code, ok := initd.ParseExit(logs); ok {
+		return code
+	}
+	return engine.ExitUnknown
+}
+
+// ImageExists implements engine.Engine.
+func (c Client) ImageExists(ctx context.Context, ref string) (bool, error) {
+	_, err := c.R.Output(ctx, "image", "inspect", ref)
+	var ee *engine.ExitError
+	if errors.As(err, &ee) && ee.Code == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ImageID implements engine.Engine.
+func (c Client) ImageID(ctx context.Context, ref string) (string, error) {
+	var ims []imageJSON
+	if err := c.listJSON(ctx, []string{"image", "inspect", ref}, &ims); err != nil {
+		return "", err
+	}
+	if len(ims) == 0 {
+		return "", fmt.Errorf("image %s not found", ref)
+	}
+	return ims[0].ID, nil
+}
+
+// ImageRemove implements engine.Engine. Without --force, the CLI refuses to
+// delete an image a container uses.
+func (c Client) ImageRemove(ctx context.Context, ref string) error {
+	_, err := c.R.Output(ctx, "image", "delete", ref)
+	return err
+}
+
+// ImageTags implements engine.Engine: every name with this image ID. No
+// names means a newer build took them over.
+func (c Client) ImageTags(ctx context.Context, id string) ([]string, error) {
+	var ims []imageJSON
+	if err := c.listJSON(ctx, []string{"image", "list", "--format", "json"}, &ims); err != nil {
+		return nil, err
+	}
+	var tags []string
+	for _, im := range ims {
+		if im.ID == id {
+			tags = append(tags, im.Configuration.Name)
+		}
+	}
+	return tags, nil
+}
+
+// ListImages implements engine.Engine. The CLI lists one entry per tag, so
+// an image with several tags appears several times; Containers counts the
+// containers using that tag (or carrying this image's ID label).
+func (c Client) ListImages(ctx context.Context) ([]engine.Image, error) {
+	var ims []imageJSON
+	if err := c.listJSON(ctx, []string{"image", "list", "--format", "json"}, &ims); err != nil {
+		return nil, err
+	}
+	var cs []containerJSON
+	if err := c.listJSON(ctx, []string{"list", "--all", "--format", "json"}, &cs); err != nil {
+		return nil, err
+	}
+	out := make([]engine.Image, len(ims))
+	for i, im := range ims {
+		ei := engine.Image{ID: im.ID, RepoTags: []string{im.Configuration.Name}, Labels: im.labels()}
+		for _, cj := range cs {
+			if cj.Configuration.Image.Reference == im.Configuration.Name ||
+				cj.Configuration.Labels[labels.ImageID] == im.ID {
+				ei.Containers++
+			}
+		}
+		out[i] = ei
+	}
+	return out, nil
+}
+
+// Build implements engine.Engine.
+func (c Client) Build(ctx context.Context, stdio engine.Stdio, spec engine.BuildSpec) error {
+	args := []string{"build", "--tag", spec.Tag}
+	file := spec.File
+	if file == "" {
+		file = spec.ContextDir + "/Containerfile"
+	}
+	args = append(args, "--file", file)
+	for _, k := range slices.Sorted(maps.Keys(spec.Labels)) {
+		args = append(args, "--label", k+"="+spec.Labels[k])
+	}
+	for _, b := range spec.BuildArgs {
+		args = append(args, "--build-arg", b)
+	}
+	switch {
+	case spec.Pull:
+		args = append(args, "--pull", "--no-cache")
+	case spec.NoCache:
+		args = append(args, "--no-cache")
+	}
+	if spec.Memory != "" {
+		args = append(args, "--memory", spec.Memory)
+	}
+	code, err := c.R.Stream(ctx, stdio, append(args, spec.ContextDir)...)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		// The BuildKit builder can wedge: the build hangs and its logs repeat
+		// "reset healthcheck failure". Deleting it is the fix, but it also
+		// drops the build cache, so it is named here instead of done.
+		return fmt.Errorf("container build %s: exit %d; if the build hung or the builder logs repeat "+
+			"`reset healthcheck failure`, run `container builder delete` and retry", spec.Tag, code)
+	}
+	return nil
+}
+
+// InitVolume implements engine.Engine.
+func (c Client) InitVolume(ctx context.Context, volume string, uid, gid int, image, seedDir string) error {
+	return c.Run(ctx, engine.RunSpec{Args: VolumeInitArgs(volume, uid, gid, image, seedDir)})
+}
+
+// VolumeExists implements engine.Engine.
+func (c Client) VolumeExists(ctx context.Context, name string) (bool, error) {
+	_, err := c.R.Output(ctx, "volume", "inspect", name)
+	var ee *engine.ExitError
+	if errors.As(err, &ee) && ee.Code == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// VolumeCreate implements engine.Engine.
+func (c Client) VolumeCreate(ctx context.Context, name string, l map[string]string) error {
+	args := []string{"volume", "create"}
+	for _, k := range slices.Sorted(maps.Keys(l)) {
+		args = append(args, "--label", k+"="+l[k])
+	}
+	_, err := c.R.Output(ctx, append(args, name)...)
+	return err
+}
+
+// VolumeRemove implements engine.Engine. Apple's volume delete has no
+// --force: a volume a container uses is refused.
+func (c Client) VolumeRemove(ctx context.Context, name string) error {
+	_, err := c.R.Output(ctx, "volume", "delete", name)
+	return ignoreNotFound(err)
+}
+
+// VolumeRemoveUnused implements engine.Engine.
+func (c Client) VolumeRemoveUnused(ctx context.Context, name string) error {
+	_, err := c.R.Output(ctx, "volume", "delete", name)
+	return err
+}
+
+// ListVolumes implements engine.Engine, filtering client-side.
+func (c Client) ListVolumes(ctx context.Context, want map[string]string) ([]engine.Volume, error) {
+	var raw []volumeJSON
+	if err := c.listJSON(ctx, []string{"volume", "list", "--format", "json"}, &raw); err != nil {
+		return nil, err
+	}
+	var out []engine.Volume
+	for _, v := range raw {
+		if !matches(v.Configuration.Labels, want) {
+			continue
+		}
+		name := v.Configuration.Name
+		if name == "" {
+			name = v.ID
+		}
+		out = append(out, engine.Volume{Name: name, Labels: v.Configuration.Labels})
+	}
+	return out, nil
+}
+
+// Run implements engine.Engine with a complete argv built by Lower.
+func (c Client) Run(ctx context.Context, spec engine.RunSpec) error {
+	_, err := c.R.Output(ctx, spec.Args...)
+	return err
+}
+
+// Exec implements engine.Engine with a complete argv built by ExecArgs.
+func (c Client) Exec(ctx context.Context, stdio engine.Stdio, spec engine.ExecSpec) (int, error) {
+	return c.R.Stream(ctx, stdio, spec.Args...)
+}
+
+// ReadyArgs implements engine.Engine.
+func (c Client) ReadyArgs(container string) []string {
+	return []string{"exec", container, "test", "-s", initd.ReadyFile}
+}
+
+// Stop implements engine.Engine. A missing container is not an error.
+func (c Client) Stop(ctx context.Context, nameOrID string, timeout int) error {
+	_, err := c.R.Output(ctx, "stop", "--time", strconv.Itoa(timeout), nameOrID)
+	return ignoreNotFound(err)
+}
+
+// Remove implements engine.Engine. A missing container is not an error.
+func (c Client) Remove(ctx context.Context, nameOrID string) error {
+	_, err := c.R.Output(ctx, "delete", "--force", nameOrID)
+	return ignoreNotFound(err)
+}
+
+// ignoreNotFound treats the CLI's "not found" diagnostics as success, so
+// cleanup is idempotent like podman's --ignore.
+func ignoreNotFound(err error) error {
+	var ee *engine.ExitError
+	if errors.As(err, &ee) && strings.Contains(strings.ToLower(ee.Stderr), "not found") {
+		return nil
+	}
+	return err
+}
+
+// Logs implements engine.Engine.
+func (c Client) Logs(ctx context.Context, nameOrID string, w io.Writer) error {
+	code, err := c.R.Stream(ctx, engine.Stdio{Out: w, Err: w}, "logs", nameOrID)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("container logs %s: exit %d", nameOrID, code)
+	}
+	return nil
+}
+
+// MountDestinations implements engine.Engine.
+func (c Client) MountDestinations(ctx context.Context, nameOrID string) ([]string, error) {
+	var raw []containerJSON
+	if err := c.listJSON(ctx, []string{"inspect", nameOrID}, &raw); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, cj := range raw {
+		for _, m := range cj.Configuration.Mounts {
+			out = append(out, m.Destination)
+		}
+	}
+	return out, nil
+}
+
+// SessionCount implements engine.Engine by running the sandbox binary's
+// _sessions subcommand, which counts /proc entries inside the guest.
+func (c Client) SessionCount(ctx context.Context, nameOrID string) (int, error) {
+	out, err := c.R.Output(ctx, "exec", nameOrID, BinaryPath, "_sessions")
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return 0, fmt.Errorf("parsing _sessions output %q: %w", strings.TrimSpace(string(out)), err)
+	}
+	return n, nil
+}
+
+// networkTimeout bounds every `container network` call. Apple's network
+// helper can wedge (for example when vmnet's address pool is exhausted) and
+// then blocks every network operation without a timeout.
+const networkTimeout = 15 * time.Second
+
+// networkPoll and networkSettle pace the wait for a parallel create.
+var networkPoll, networkSettle = 100 * time.Millisecond, networkTimeout
+
+// vmnetPool is vmnet's automatic NAT pool. Networks created without
+// --subnet take /24s from it: 64 in all, the default network included. A
+// network beyond that does not fail; Apple's helper hangs.
+var vmnetPool = netip.MustParsePrefix("192.168.64.0/18")
+
+const vmnetPoolSize = 64
+
+type networkJSON struct {
+	ID            string `json:"id"`
+	Configuration struct {
+		Labels map[string]string `json:"labels"`
+	} `json:"configuration"`
+	Status struct {
+		IPv4Gateway string `json:"ipv4Gateway"`
+		IPv4Subnet  string `json:"ipv4Subnet"`
+	} `json:"status"`
+}
+
+// networkOutput runs a `container network` subcommand with networkTimeout.
+func (c Client) networkOutput(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, networkTimeout)
+	defer cancel()
+	out, err := c.R.Output(ctx, append([]string{"network"}, args...)...)
+	if ctx.Err() == context.DeadlineExceeded {
+		name := args[len(args)-1]
+		return out, fmt.Errorf("`container network %s` did not finish in %s: Apple's network helper may be wedged; "+
+			"try `launchctl bootout gui/%d/com.apple.container.container-network-vmnet.%s`, then retry",
+			args[0], networkTimeout, os.Getuid(), name)
+	}
+	return out, err
+}
+
+// inspectNetwork returns the network, or ok=false if it does not exist.
+func (c Client) inspectNetwork(ctx context.Context, name string) (networkJSON, bool, error) {
+	out, err := c.networkOutput(ctx, "inspect", name)
+	var ee *engine.ExitError
+	if errors.As(err, &ee) && ee.Code == 1 && strings.Contains(ee.Stderr, "not found") {
+		return networkJSON{}, false, nil
+	}
+	if err != nil {
+		return networkJSON{}, false, err
+	}
+	var ns []networkJSON
+	if err := json.Unmarshal(out, &ns); err != nil {
+		return networkJSON{}, false, fmt.Errorf("parsing container network inspect output: %w", err)
+	}
+	if len(ns) != 1 {
+		return networkJSON{}, false, fmt.Errorf("container network inspect %s: %d results", name, len(ns))
+	}
+	return ns[0], true, nil
+}
+
+func (c Client) listNetworks(ctx context.Context) ([]networkJSON, error) {
+	out, err := c.networkOutput(ctx, "list", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var ns []networkJSON
+	if err := json.Unmarshal(out, &ns); err != nil {
+		return nil, fmt.Errorf("parsing container network list output: %w", err)
+	}
+	return ns, nil
+}
+
+// EnsureNetwork implements engine.Engine.
+func (c Client) EnsureNetwork(ctx context.Context, name string, labels map[string]string) (string, error) {
+	n, ok, err := c.inspectNetwork(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		all, err := c.listNetworks(ctx)
+		if err != nil {
+			return "", err
+		}
+		inPool := 0
+		for _, n := range all {
+			if p, err := netip.ParsePrefix(n.Status.IPv4Subnet); err == nil && vmnetPool.Overlaps(p) {
+				inPool++
+			}
+		}
+		if inPool >= vmnetPoolSize {
+			return "", fmt.Errorf("the Apple container network pool is full (%d networks in %s); "+
+				"remove unused sandboxes with `agent-sandbox prune` or `agent-sandbox stop`", inPool, vmnetPool)
+		}
+		args := []string{"create"}
+		for _, k := range slices.Sorted(maps.Keys(labels)) {
+			args = append(args, "--label", k+"="+labels[k])
+		}
+		_, createErr := c.networkOutput(ctx, append(args, name)...)
+		// A parallel invocation may have created it first: then it exists.
+		// While that create is still running, ours fails with "pending
+		// operation" and inspect says "not found" for a moment longer.
+		pending := createErr != nil && strings.Contains(createErr.Error(), "has a pending operation")
+		deadline := time.Now().Add(networkSettle)
+		for {
+			if n, ok, err = c.inspectNetwork(ctx, name); err != nil {
+				return "", err
+			}
+			if ok || !pending || time.Now().After(deadline) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(networkPoll):
+			}
+		}
+		if !ok {
+			if createErr != nil {
+				return "", fmt.Errorf("creating network %s: %w", name, createErr)
+			}
+			return "", fmt.Errorf("network %s missing after create", name)
+		}
+	}
+	gw, err := netip.ParseAddr(n.Status.IPv4Gateway)
+	if err != nil || !gw.Is4() {
+		return "", fmt.Errorf("network %s has no IPv4 gateway (%q)", name, n.Status.IPv4Gateway)
+	}
+	return gw.String(), nil
+}
+
+// NetworkRemove implements engine.Engine. Apple's delete exits 1 both for a
+// missing network and one still in use, so existence is checked first.
+func (c Client) NetworkRemove(ctx context.Context, name string) error {
+	if _, ok, err := c.inspectNetwork(ctx, name); err != nil || !ok {
+		return err
+	}
+	_, err := c.networkOutput(ctx, "delete", name)
+	return err
+}
+
+// ListNetworks implements engine.Engine. Apple's list has no --filter.
+func (c Client) ListNetworks(ctx context.Context, want map[string]string) ([]engine.Network, error) {
+	all, err := c.listNetworks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []engine.Network
+	for _, n := range all {
+		if matches(n.Configuration.Labels, want) {
+			out = append(out, engine.Network{Name: n.ID, Labels: n.Configuration.Labels})
+		}
+	}
+	return out, nil
+}

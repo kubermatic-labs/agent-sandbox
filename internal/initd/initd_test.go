@@ -83,19 +83,35 @@ func TestValidate(t *testing.T) {
 		{Network: "restricted", Idle: time.Minute, UID: 1000, AllowCIDRs: []string{"10.0.0.1", "fd00::/8"}},
 		{Network: "restricted", Idle: time.Minute, UID: 1000, HostAddrs: []string{"198.51.100.7/24", "2001:db8::5/64"}},
 		{Network: "allowlist", Idle: time.Minute, UID: 1000, AllowDomains: []string{"api.anthropic.com"}},
+		{Network: "open", Idle: time.Minute, UID: 1000, Hostname: "asb-my-project"},
+		{Network: "restricted", Profile: "vmnet", Idle: time.Minute, UID: 1000, VmnetGateway: "192.168.65.1"},
+		{Network: "open", Idle: time.Minute, UID: 1000, BindFrom: []string{"/run/asb-shares/0/cfg:/home/u/.cfg"}, Detach: []string{"/run/asb-shares/0"}},
 	} {
 		if err := ok.Validate(); err != nil {
 			t.Errorf("valid options %+v: %v", ok, err)
 		}
 	}
 	for name, o := range map[string]Options{
-		"bad allow cidr":  {Network: "restricted", Idle: time.Minute, UID: 1000, AllowCIDRs: []string{"10.0.0.0/33"}},
-		"bad host addr":   {Network: "restricted", Idle: time.Minute, UID: 1000, HostAddrs: []string{"198.51.100.7"}},
-		"proxy uid":       {Network: "allowlist", Idle: time.Minute, UID: ProxyID},
-		"unknown network": {Network: "wide", Idle: time.Minute, UID: 1000},
-		"no idle":         {Network: "open", UID: 1000},
-		"root uid":        {Network: "open", Idle: time.Minute},
-		"nobody uid":      {Network: "open", Idle: time.Minute, UID: NobodyID},
+		"bad allow cidr":     {Network: "restricted", Idle: time.Minute, UID: 1000, AllowCIDRs: []string{"10.0.0.0/33"}},
+		"bad host addr":      {Network: "restricted", Idle: time.Minute, UID: 1000, HostAddrs: []string{"198.51.100.7"}},
+		"proxy uid":          {Network: "allowlist", Idle: time.Minute, UID: ProxyID},
+		"unknown network":    {Network: "wide", Idle: time.Minute, UID: 1000},
+		"no idle":            {Network: "open", UID: 1000},
+		"root uid":           {Network: "open", Idle: time.Minute},
+		"nobody uid":         {Network: "open", Idle: time.Minute, UID: NobodyID},
+		"hostname space":     {Network: "open", Idle: time.Minute, UID: 1000, Hostname: "asb my"},
+		"hostname dot":       {Network: "open", Idle: time.Minute, UID: 1000, Hostname: "asb.example"},
+		"hostname long":      {Network: "open", Idle: time.Minute, UID: 1000, Hostname: strings.Repeat("a", 64)},
+		"hostname dash":      {Network: "open", Idle: time.Minute, UID: 1000, Hostname: "-asb"},
+		"vmnet no gateway":   {Network: "restricted", Profile: "vmnet", Idle: time.Minute, UID: 1000},
+		"vmnet bad gateway":  {Network: "restricted", Profile: "vmnet", Idle: time.Minute, UID: 1000, VmnetGateway: "192.168.65.0/24"},
+		"vmnet v6 gateway":   {Network: "restricted", Profile: "vmnet", Idle: time.Minute, UID: 1000, VmnetGateway: "fd00::1"},
+		"bind-from relative": {Network: "open", Idle: time.Minute, UID: 1000, BindFrom: []string{"cfg:/home/u/.cfg"}},
+		"bind-from no dst":   {Network: "open", Idle: time.Minute, UID: 1000, BindFrom: []string{"/run/asb-files/0/cfg"}},
+		"detach elsewhere":   {Network: "open", Idle: time.Minute, UID: 1000, Detach: []string{"/home/u"}},
+		"detach escapes":     {Network: "open", Idle: time.Minute, UID: 1000, Detach: []string{"/run/asb-shares/../../home"}},
+		"detach the root":    {Network: "open", Idle: time.Minute, UID: 1000, Detach: []string{"/run/asb-shares"}},
+		"gateway on pasta":   {Network: "restricted", Profile: "pasta", Idle: time.Minute, UID: 1000, VmnetGateway: "192.168.65.1"},
 	} {
 		if err := o.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -103,31 +119,48 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestMainRefusesOutsidePID1(t *testing.T) {
-	var log strings.Builder
-	if code := Main(Options{Network: "open", Idle: time.Minute, UID: 1000}, &log); code != 2 {
-		t.Errorf("exit %d, want 2", code)
+func TestSessionsMain(t *testing.T) {
+	proc := fakeProc(t, map[string]string{
+		"1":  "1 (agent-sandbox) S 0 1 1",
+		"23": "23 (bash) S 0 23 23",
+		"67": "67 (defunct) Z 23 67 23",
+		"89": "89 (agent-sandbox) S 1 89 89",
+	})
+	if err := os.WriteFile(filepath.Join(proc, "89", "status"), []byte("Uid:\t65533\t65533\t65533\t65533\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(log.String(), "PID 1") {
-		t.Errorf("log = %q", log.String())
+	var out strings.Builder
+	// The test's own pid is not in the fake dir; exclude pid 23, the
+	// _sessions stand-in, and only the bash session remains.
+	if code := sessionsMain(proc, 23, &out); code != 0 || strings.TrimSpace(out.String()) != "0" {
+		t.Errorf("sessionsMain(self=23) = %d, %q", code, out.String())
+	}
+	out.Reset()
+	if code := sessionsMain(proc, 99999, &out); code != 0 || strings.TrimSpace(out.String()) != "1" {
+		t.Errorf("sessionsMain without self = %d, %q", code, out.String())
+	}
+	out.Reset()
+	if code := SessionsMain(filepath.Join(proc, "missing"), &out); code == 0 {
+		t.Errorf("missing proc dir reported success: %q", out.String())
 	}
 }
 
-// The wrapper waits for a non-empty ready file (test -s): _init creates it
-// empty first and marks it only after the privilege drop.
-func TestMarkReadyMakesFileNonEmpty(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "ready")
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi, _ := os.Stat(p); fi.Size() != 0 {
-		t.Fatal("not empty before markReady")
-	}
-	if err := markReady(f); err != nil {
-		t.Fatal(err)
-	}
-	if fi, _ := os.Stat(p); fi.Size() == 0 {
-		t.Error("still empty after markReady")
+func TestParseExit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		logs string
+		code int
+		ok   bool
+	}{
+		"last marker wins":  {"x\n" + FormatExit(0) + "\n" + FormatExit(3) + "\n", 3, true},
+		"no trailing nl":    {"rules\n" + FormatExit(7), 7, true},
+		"no marker":         {"agent-sandbox _init: network rules:\n", 0, false},
+		"empty":             {"", 0, false},
+		"not at line start": {"echo " + FormatExit(9) + "\n", 0, false},
+		"garbage code":      {ExitMarker + "x\n", 0, false},
+	} {
+		code, ok := ParseExit([]byte(tc.logs))
+		if code != tc.code || ok != tc.ok {
+			t.Errorf("%s: ParseExit = %d, %v; want %d, %v", name, code, ok, tc.code, tc.ok)
+		}
 	}
 }

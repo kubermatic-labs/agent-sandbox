@@ -31,6 +31,8 @@ type commands struct {
 	worktreeRm   func(ctx context.Context, name string, force, deleteBranch bool, out io.Writer) error
 	scaffold     func(ctx context.Context, o app.InitOptions, out io.Writer) error
 	prune        func(ctx context.Context, o app.PruneOptions, out io.Writer) error
+	doctor       func(ctx context.Context, out io.Writer) (int, error)
+	setup        func(ctx context.Context, out io.Writer) (int, error)
 }
 
 func main() {
@@ -44,6 +46,8 @@ func main() {
 		worktreeRm:   app.WorktreeRm,
 		scaffold:     app.Init,
 		prune:        app.Prune,
+		doctor:       app.Doctor,
+		setup:        app.Setup,
 	}))
 }
 
@@ -68,7 +72,7 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 	var strict, gc, replace bool
 	root := &cobra.Command{
 		Use:           "agent-sandbox [-n NAME [--git MODE]] [--strict] [--gc] [--replace] [-- CMD ARGS...]",
-		Short:         "Run AI coding agents in a per-project rootless podman sandbox",
+		Short:         "Run AI coding agents in a per-project sandbox (rootless podman on Linux, Apple container on macOS)",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		// Unknown positional arguments are an error, so they are never
@@ -101,9 +105,35 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 	root.AddCommand(
 		newScaffoldCmd(cmds), newTrustCmd(cmds.trust), newBuildCmd(cmds.build),
 		newStatusCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
-		newPID1Cmd(code), newProxyCmd(),
+		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newSessionCmd(code), newDoctorCmd(cmds, code), newSetupCmd(cmds, code),
 	)
 	return root
+}
+
+func newDoctorCmd(cmds commands, code *int) *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check the macOS runtime, config, secrets and home seed (read-only)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			n, err := cmds.doctor(cmd.Context(), cmd.OutOrStdout())
+			*code = n
+			return err
+		},
+	}
+}
+
+func newSetupCmd(cmds commands, code *int) *cobra.Command {
+	return &cobra.Command{
+		Use:   "setup",
+		Short: "Guided first-time macOS setup (runtime, agent keys, home seed)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			n, err := cmds.setup(cmd.Context(), cmd.OutOrStdout())
+			*code = n
+			return err
+		},
+	}
 }
 
 func newScaffoldCmd(cmds commands) *cobra.Command {
@@ -256,12 +286,56 @@ func newPID1Cmd(code *int) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&o.Network, "network", "", "network mode")
+	cmd.Flags().StringVar(&o.Profile, "net-profile", "", "DNS profile: pasta (Linux) or vmnet (Apple container)")
 	cmd.Flags().DurationVar(&o.Idle, "idle", 0, "exit after this long without a session")
 	cmd.Flags().IntVar(&o.UID, "uid", 0, "host uid the sessions run as")
 	cmd.Flags().StringArrayVar(&o.AllowCIDRs, "allow-cidr", nil, "extra reachable CIDR")
 	cmd.Flags().StringArrayVar(&o.AllowDomains, "allow-domain", nil, "allowlist mode: allowed host")
 	cmd.Flags().StringArrayVar(&o.HostAddrs, "host-addr", nil, "host interface address (addr/bits) to block in restricted rules")
+	cmd.Flags().StringArrayVar(&o.RoBinds, "ro-bind", nil, "guest path remounted read-only before the privilege drop")
+	cmd.Flags().StringArrayVar(&o.RoBindFrom, "ro-bind-from", nil, "SRC:DST, bind a staged read-only file over DST before the privilege drop")
+	cmd.Flags().StringArrayVar(&o.BindFrom, "bind-from", nil, "SRC:DST, bind a read-write file from a shared directory over DST before the privilege drop")
+	cmd.Flags().StringArrayVar(&o.Detach, "detach", nil, "shared directory to unmount once the --bind-from files are bound")
+	cmd.Flags().StringVar(&o.Hostname, "hostname", "", "guest hostname, set before the privilege drop (Apple container)")
+	cmd.Flags().StringVar(&o.VmnetGateway, "vmnet-gateway", "", "gateway of the sandbox's Apple container network, its only DNS forwarder")
 	return cmd
+}
+
+// newSessionCmd is the engine's session shim (spec 3.3). It sets
+// no_new_privs and verifies the uid/capability state, then execs CMD.
+// Hidden: the Apple container engine starts every session through it.
+func newSessionCmd(code *int) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:    "_session -- CMD ARGS...",
+		Hidden: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if cmd.ArgsLenAtDash() != 0 {
+				return errors.New("the command must follow --")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			*code = initd.SessionMain(args, cmd.ErrOrStderr())
+			return nil
+		},
+	}
+	return cmd
+}
+
+// newSessionsCmd prints the sandbox's session count. Hidden: the Apple
+// container engine runs it inside the guest because the CLI has no top.
+func newSessionsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "_sessions",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if code := initd.SessionsMain("/proc", cmd.OutOrStdout()); code != 0 {
+				return errors.New("counting sessions")
+			}
+			return nil
+		},
+	}
 }
 
 // newProxyCmd is the allowlist proxy (spec 4.4), started by _init as its

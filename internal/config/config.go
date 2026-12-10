@@ -50,23 +50,37 @@ type Config struct {
 	Caches       []string
 	Resources    Resources
 	Strict       bool
-	GitUserName  string // worktree mode commit identity; "" means agent-sandbox (<name>)
-	GitUserEmail string // "" means agent-sandbox@localhost
+	// AllowCaseInsensitiveFS accepts a project on a case-insensitive volume
+	// (macOS default APFS), where a differently cased name can modify a
+	// read-only-protected file. Changes are then detected after the session
+	// instead of prevented. Global only.
+	AllowCaseInsensitiveFS bool
+	// SecretsStore is "file" (default) or "keychain" (macOS only). Global
+	// only: a project cannot choose where the host keeps its credentials.
+	SecretsStore string
+	// KeychainPrompt creates Keychain items with no trusted applications
+	// (-T ""), so each read asks the user. Global only.
+	KeychainPrompt bool
+	GitUserName    string // worktree mode commit identity; "" means agent-sandbox (<name>)
+	GitUserEmail   string // "" means agent-sandbox@localhost
 }
 
 // Defaults returns the configuration used when no file sets a key.
 func Defaults() Config {
 	return Config{
-		Base:        Bases[0],
-		Network:     "restricted",
-		Git:         "ro",
-		IdleTimeout: 10 * time.Minute,
-		Resources:   Resources{Memory: "8g", CPUs: 4, PIDs: 4096},
+		Base:           Bases[0],
+		Network:        "restricted",
+		Git:            "ro",
+		IdleTimeout:    10 * time.Minute,
+		Resources:      Resources{Memory: "8g", CPUs: 4, PIDs: 4096},
+		SecretsStore:   "file",
+		KeychainPrompt: false,
 	}
 }
 
 // Env is the host context needed to validate a config.
 type Env struct {
+	GOOS        string   // runtime.GOOS; empty means the build host
 	Home        string   // $HOME
 	ConfigHome  string   // XDG config base (~/.config)
 	DataHome    string   // XDG data base (~/.local/share)
@@ -93,6 +107,15 @@ func Load(globalPath, projectPath string, env Env) (Config, error) {
 		}
 		if err := f.validate(p, env); err != nil {
 			return Config{}, err
+		}
+		if p == projectPath && f.AllowCaseInsensitiveFS != nil {
+			return Config{}, fmt.Errorf("%s: allow_case_insensitive_fs is global only; a project cannot relax host protection", p)
+		}
+		if p == projectPath && f.SecretsStore != nil {
+			return Config{}, fmt.Errorf("%s: secrets_store is global only; a project cannot choose the host credential store", p)
+		}
+		if p == projectPath && f.KeychainPrompt != nil {
+			return Config{}, fmt.Errorf("%s: keychain_prompt is global only", p)
 		}
 		c.apply(f)
 	}
@@ -125,8 +148,13 @@ type file struct {
 	Caches       []string          `toml:"caches"`
 	Resources    *fileResources    `toml:"resources"`
 	Strict       *bool             `toml:"strict"`
-	GitUserName  *string           `toml:"git_user_name"`
-	GitUserEmail *string           `toml:"git_user_email"`
+	// AllowCaseInsensitiveFS and SecretsStore are checked by Load: a
+	// project file may not relax host protection or choose the host store.
+	AllowCaseInsensitiveFS *bool   `toml:"allow_case_insensitive_fs"`
+	SecretsStore           *string `toml:"secrets_store"`
+	KeychainPrompt         *bool   `toml:"keychain_prompt"`
+	GitUserName            *string `toml:"git_user_name"`
+	GitUserEmail           *string `toml:"git_user_email"`
 }
 
 type fileResources struct {
@@ -202,6 +230,15 @@ func (c *Config) apply(f *file) {
 	}
 	if f.Strict != nil {
 		c.Strict = *f.Strict
+	}
+	if f.AllowCaseInsensitiveFS != nil {
+		c.AllowCaseInsensitiveFS = *f.AllowCaseInsensitiveFS
+	}
+	if f.SecretsStore != nil {
+		c.SecretsStore = *f.SecretsStore
+	}
+	if f.KeychainPrompt != nil {
+		c.KeychainPrompt = *f.KeychainPrompt
 	}
 	if f.GitUserName != nil {
 		c.GitUserName = *f.GitUserName
