@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -136,5 +137,62 @@ func TestLoadResolvesMountsAndNamesFile(t *testing.T) {
 	_, err = Load(g, p, env)
 	if err == nil || !strings.Contains(err.Error(), "project.toml: mounts[0]") {
 		t.Errorf("want error naming project.toml and mounts[0], got %v", err)
+	}
+}
+
+func TestMountSourceDarwinPaths(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-specific refused sources")
+	}
+	env := mountEnv(t)
+	lib := filepath.Join(env.Home, "Library", "Keychains")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{lib, "/Volumes", os.TempDir()} {
+		if _, err := resolveMount(Mount{Src: src, Dst: "/x", RO: true}, env); err == nil {
+			t.Errorf("mount source %s accepted", src)
+		}
+	}
+}
+
+// Apple container shares whole directories, so a read-write file mount
+// shares the file's folder with the VM: on macOS that folder must pass as a
+// read-write directory mount itself and contain nothing protected.
+func TestReadWriteFileMountFolderDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Apple container shares the folder of a read-write file mount")
+	}
+	env := mountEnv(t)
+	notes := filepath.Join(env.Home, "notes")
+	if err := os.MkdirAll(notes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(notes, "todo.txt"), "x")
+	writeFile(t, filepath.Join(env.Home, "todo.txt"), "x")
+	base := filepath.Dir(env.Home)
+	writeFile(t, filepath.Join(base, "top.txt"), "x")
+
+	if _, err := resolveMount(Mount{Src: "~/notes/todo.txt", Dst: "/w/todo.txt"}, env); err != nil {
+		t.Errorf("file in a folder of its own: %v", err)
+	}
+	if _, err := resolveMount(Mount{Src: "~/todo.txt", Dst: "/w/todo.txt", RO: true}, env); err != nil {
+		t.Errorf("read-only file in $HOME (a staged copy, nothing shared): %v", err)
+	}
+	for _, src := range []string{
+		"~/todo.txt",                   // the folder is $HOME
+		filepath.Join(base, "top.txt"), // the folder contains $HOME, the runtime dir, the project
+		"~/data/kube/kind.yaml",        // allowed; checked below as a control
+	} {
+		_, err := resolveMount(Mount{Src: src, Dst: "/w/f"}, env)
+		if src == "~/data/kube/kind.yaml" {
+			if err != nil {
+				t.Errorf("%s: %v", src, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "folder") {
+			t.Errorf("%s: %v, want a refusal naming the shared folder", src, err)
+		}
 	}
 }

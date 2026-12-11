@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"golang.org/x/term"
 
+	"k8c.io/agent-sandbox/internal/applecontainer"
 	"k8c.io/agent-sandbox/internal/config"
+	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/flock"
 	"k8c.io/agent-sandbox/internal/fspath"
 	"k8c.io/agent-sandbox/internal/image"
@@ -26,7 +29,16 @@ type env struct {
 	paths paths.Paths
 	cwd   string
 	proj  project.Project
-	pm    podman.Client
+	pm    engine.Engine
+}
+
+// newEngine picks the container runtime: Apple container on macOS, podman
+// everywhere else (spec 3.1). There is no podman path on macOS.
+func newEngine() engine.Engine {
+	if runtime.GOOS == "darwin" {
+		return applecontainer.Client{R: engine.CLI{Bin: "container"}}
+	}
+	return podman.Client{R: podman.CLI{}}
 }
 
 // resolve finds the paths and the project for the current directory.
@@ -48,16 +60,12 @@ func resolve() (*env, error) {
 	if err := project.CheckRoot(proj.Root, fspath.Real(p.Home), protected); err != nil {
 		return nil, err
 	}
-	return &env{paths: p, cwd: cwd, proj: proj, pm: podman.Client{R: podman.CLI{}}}, nil
+	return &env{paths: p, cwd: cwd, proj: proj, pm: newEngine()}, nil
 }
 
-// prepare checks podman and creates the runtime dir.
+// prepare checks the runtime and creates the runtime dir.
 func (e *env) prepare(ctx context.Context) error {
-	v, err := e.pm.Version(ctx)
-	if err != nil {
-		return fmt.Errorf("podman is missing or not working: %w", err)
-	}
-	if err := podman.CheckVersion(v); err != nil {
+	if err := e.pm.Check(ctx); err != nil {
 		return err
 	}
 	return os.MkdirAll(e.paths.RuntimeDir, 0o700)
@@ -95,7 +103,11 @@ func (e *env) checkTrust() (trust.State, error) {
 	if !interactive() {
 		return 0, errUntrusted
 	}
-	ok, err := trust.Prompt(c, e.proj.Root, os.Stdin, os.Stderr)
+	context := ""
+	if g, err := e.loadConfig(trust.Implicit); err == nil && g.AllowCaseInsensitiveFS {
+		context = "  allow_case_insensitive_fs = true (global): protected files on a case-insensitive volume are hashed before the session and changes are reported afterwards, not prevented.\n"
+	}
+	ok, err := trust.PromptContext(c, e.proj.Root, context, os.Stdin, os.Stderr)
 	if err != nil {
 		return 0, err
 	}

@@ -1,0 +1,1239 @@
+//go:build integration && darwin
+
+// Integration tests against real Apple container (macOS 26, Apple silicon).
+package test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"k8c.io/agent-sandbox/internal/initd"
+	"k8c.io/agent-sandbox/internal/labels"
+	"k8c.io/agent-sandbox/internal/project"
+	"k8c.io/agent-sandbox/internal/scan"
+	"k8c.io/agent-sandbox/internal/trust"
+)
+
+type appleEnv struct {
+	t        *testing.T
+	root     string
+	cfgHome  string
+	dataHome string
+	id       string
+}
+
+const openAppleConfigNoOptIn = "network = \"open\"\nresources = { memory = \"4g\", cpus = 2, pids = 512 }\n"
+
+// Tests that are not about the case gate run with the opt-in: $HOME is on
+// the default case-insensitive APFS volume.
+const openAppleConfig = openAppleConfigNoOptIn + "allow_case_insensitive_fs = true\n"
+
+func newAppleProject(t *testing.T) *appleEnv {
+	t.Helper()
+	// The project must not live under $TMPDIR: on macOS that is also the
+	// runtime dir, and CheckRoot refuses projects overlapping it.
+	root, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-it-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	return newAppleProjectAt(t, root, openAppleConfig)
+}
+
+func newAppleProjectAt(t *testing.T, root, cfg string) *appleEnv {
+	t.Helper()
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	cfgHome := t.TempDir()
+	cfgDir := filepath.Join(cfgHome, "agent-sandbox")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Resolve /var -> /private/var: a worktree's .git file records the data
+	// dir path, and the guest must find it where it is mounted.
+	dataHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &appleEnv{t: t, root: root, cfgHome: cfgHome, dataHome: dataHome, id: project.ComputeID(root)}
+	t.Cleanup(e.cleanup)
+	return e
+}
+
+func (e *appleEnv) cleanup() {
+	var cs []struct {
+		ID            string `json:"id"`
+		Configuration struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"configuration"`
+	}
+	out, _ := exec.Command("container", "list", "--all", "--format", "json").Output()
+	_ = json.Unmarshal(out, &cs)
+	for _, c := range cs {
+		if c.Configuration.Labels[labels.ProjectID] == e.id {
+			_ = exec.Command("container", "delete", "--force", c.ID).Run()
+		}
+	}
+	for _, n := range e.networks() {
+		_ = exec.Command("container", "network", "delete", n).Run()
+	}
+	var vs []struct {
+		Configuration struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"configuration"`
+	}
+	out, _ = exec.Command("container", "volume", "list", "--format", "json").Output()
+	_ = json.Unmarshal(out, &vs)
+	for _, v := range vs {
+		if v.Configuration.Labels[labels.ProjectID] == e.id {
+			_ = exec.Command("container", "volume", "delete", v.Configuration.Name).Run()
+		}
+	}
+	var is []struct {
+		Configuration struct {
+			Name string `json:"name"`
+		} `json:"configuration"`
+	}
+	out, _ = exec.Command("container", "image", "list", "--format", "json").Output()
+	_ = json.Unmarshal(out, &is)
+	prefix := "localhost/asb-" + e.id + ":"
+	for _, im := range is {
+		if strings.HasPrefix(im.Configuration.Name, prefix) {
+			_ = exec.Command("container", "image", "delete", im.Configuration.Name).Run()
+		}
+	}
+}
+
+func (e *appleEnv) run(dir, stdin string, args ...string) result {
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"AGENT_SANDBOX_CONFIG_DIR="+filepath.Join(e.cfgHome, "agent-sandbox"),
+		"AGENT_SANDBOX_DATA_DIR="+e.dataHome)
+	cmd.Stdin = strings.NewReader(stdin)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	r := result{stdout: out.String(), stderr: errb.String()}
+	var ee *exec.ExitError
+	switch {
+	case errors.As(err, &ee):
+		r.code = ee.ExitCode()
+	case err != nil:
+		r.code, r.stderr = -1, err.Error()
+	}
+	return r
+}
+
+func (e *appleEnv) mustRun(dir, stdin string, args ...string) string {
+	e.t.Helper()
+	r := e.run(dir, stdin, args...)
+	if r.code != 0 {
+		e.t.Fatalf("agent-sandbox %q: exit %d\nstdout: %s\nstderr: %s", args, r.code, r.stdout, r.stderr)
+	}
+	return r.stdout
+}
+
+func TestAppleFirstSession(t *testing.T) {
+	e := newAppleProject(t)
+	got := e.mustRun(e.root, "", "--", "sh", "-c",
+		"id -u; grep NoNewPrivs /proc/self/status; pwd; echo hello > file.txt")
+	want := fmt.Sprintf("%d\nNoNewPrivs:\t1\n%s\n", os.Getuid(), e.root)
+	if got != want {
+		t.Errorf("session output = %q, want %q", got, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(e.root, "file.txt")); err != nil || string(b) != "hello\n" {
+		t.Errorf("project write not visible on the host: %q, %v", b, err)
+	}
+}
+
+// The guest hostname matches what podman's --hostname gives a Linux sandbox,
+// and a session cannot change it.
+func TestAppleHostnameMatchesLinux(t *testing.T) {
+	e := newAppleProject(t)
+	got := e.mustRun(e.root, "", "--", "sh", "-c",
+		"cat /proc/sys/kernel/hostname; echo x > /proc/sys/kernel/hostname 2>/dev/null && echo changed || echo refused")
+	if want := project.Hostname(e.root) + "\nrefused\n"; got != want {
+		t.Errorf("hostname output = %q, want %q", got, want)
+	}
+}
+
+// Apple container applies no seccomp filter; agent-sandbox applies podman's
+// default profile to PID 1 (and so the allowlist proxy) and to every
+// session, as podman does to a whole Linux sandbox. The probes are calls the
+// guest kernel itself would allow: an AF_VSOCK socket (Apple's guest agent
+// listens on vsock) and personality(1).
+func TestAppleSeccompMatchesPodman(t *testing.T) {
+	e := newAppleProject(t)
+	script := `grep '^Seccomp:' /proc/self/status /proc/1/status | sed 's/.*status://'
+perl -e 'socket(S, 40, 1, 0) ? print "vsock=open\n" : print "vsock=$!\n";
+  print syscall(92, 1) == -1 ? "personality=$!\n" : "personality=ok\n";
+  socket(T, 2, 1, 0) ? print "inet=ok\n" : print "inet=$!\n"'`
+	got := e.mustRun(e.root, "", "--", "sh", "-c", script)
+	want := "Seccomp:\t2\nSeccomp:\t2\nvsock=Operation not permitted\npersonality=Function not implemented\ninet=ok\n"
+	if got != want {
+		t.Errorf("seccomp state:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestAppleExitCodePassthrough(t *testing.T) {
+	e := newAppleProject(t)
+	if r := e.run(e.root, "", "--", "sh", "-c", "exit 7"); r.code != 7 {
+		t.Errorf("exit %d, want 7; stderr %s", r.code, r.stderr)
+	}
+}
+
+func TestAppleNoPrivilegeEscalation(t *testing.T) {
+	e := newAppleProject(t)
+	for _, cmd := range []string{
+		"su -s /bin/sh -c 'id -u' root",
+		"mount -t tmpfs tmpfs /mnt",
+		"kill 1",
+	} {
+		r := e.run(e.root, "", "--", "sh", "-c", cmd)
+		if r.code == 0 {
+			t.Errorf("%q succeeded inside the sandbox; stdout %q stderr %q", cmd, r.stdout, r.stderr)
+		}
+	}
+}
+
+func TestAppleNftablesIsImmutable(t *testing.T) {
+	e := newAppleProject(t)
+	data, err := os.ReadFile(nftflushBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(e.root, "nftflush")
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(e.root, "", "--", "./nftflush")
+	if r.code == 0 || strings.Contains(r.stdout, "flushed") {
+		t.Errorf("nft flush succeeded; exit %d, stdout %q", r.code, r.stdout)
+	}
+}
+
+func TestAppleHomeVolumeIsWritable(t *testing.T) {
+	e := newAppleProject(t)
+	e.mustRun(e.root, "", "--", "sh", "-c", "echo a > ~/marker && cat ~/marker")
+	if r := e.run(e.root, "", "--", "sh", "-c", "test -e ~/marker"); r.code != 0 {
+		t.Errorf("home volume lost its file: %s", r.stderr)
+	}
+}
+
+func TestAppleCaseInsensitiveRefusedWithoutOptIn(t *testing.T) {
+	root, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-it-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	e := newAppleProjectAt(t, root, openAppleConfigNoOptIn)
+	r := e.run(e.root, "", "--", "true")
+	if r.code == 0 {
+		t.Fatal("sandbox started on a case-insensitive volume without the opt-in")
+	}
+	for _, want := range []string{"case-insensitive", "allow_case_insensitive_fs"} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr lacks %q: %s", want, r.stderr)
+		}
+	}
+}
+
+func TestAppleCaseInsensitiveOptInReportsFindings(t *testing.T) {
+	root, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-it-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	e := newAppleProjectAt(t, root, openAppleConfig)
+	// .ENVRC does not exist at start: the folded post-session scan reports it.
+	e.mustRun(e.root, "", "--", "sh", "-c", "echo x > .ENVRC")
+	findings, err := os.ReadFile(filepath.Join(e.dataHome, "state", e.id, "findings"))
+	if err != nil || !strings.Contains(string(findings), ".ENVRC") {
+		t.Errorf("findings = %q, %v; want .ENVRC", findings, err)
+	}
+
+}
+
+// The baseline is persisted: a change made by a background process after a
+// session ends must be found by the next session, not accepted as its own
+// baseline (D2).
+func TestAppleCaseBaselineDetectsBackgroundChange(t *testing.T) {
+	root, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-it-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	e := newAppleProjectAt(t, root, openAppleConfig)
+	if err := os.WriteFile(filepath.Join(e.root, ".envrc"), []byte("export A=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// The background write happens after this session's post-scan, so it
+	// must be caught by the next one against the persisted baseline.
+	e.mustRun(e.root, "", "--", "sh", "-c", "(sleep 3; echo y > .ENVRC) >/dev/null 2>&1 &")
+	baseline := filepath.Join(e.dataHome, "state", e.id, "case-baseline")
+	if _, err := os.Stat(baseline); err != nil {
+		t.Fatalf("baseline not persisted: %v", err)
+	}
+	time.Sleep(4 * time.Second)
+
+	r := e.run(e.root, "", "--", "true")
+	if r.code != 0 {
+		t.Fatalf("second session: exit %d, %s", r.code, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "changed since the last clean session") {
+		t.Errorf("background change not reported: %s", r.stderr)
+	}
+	findings, err := os.ReadFile(filepath.Join(e.dataHome, "state", e.id, "findings"))
+	if err != nil || !strings.Contains(string(findings), ".envrc") {
+		t.Errorf("findings = %q, %v; want .envrc", findings, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(e.root, ".envrc")); !strings.Contains(string(b), "y") {
+		t.Errorf(".envrc was not changed through the case alias: %q", b)
+	}
+
+	// With the finding present the baseline stays pinned: a later session
+	// still reports the same change.
+	r = e.run(e.root, "", "--", "true")
+	if !strings.Contains(r.stderr, "changed since the last clean session") {
+		t.Errorf("finding disappeared without clearing state: %s", r.stderr)
+	}
+}
+
+// caseBaselineProject has an existing protected .envrc before the first
+// session, so it is in the baseline from the start.
+func caseBaselineProject(t *testing.T) *appleEnv {
+	t.Helper()
+	e := newAppleProjectAt(t, mustHomeDir(t), openAppleConfig)
+	if err := os.WriteFile(filepath.Join(e.root, ".envrc"), []byte("export A=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *appleEnv) findingsPath() string {
+	return filepath.Join(e.dataHome, "state", e.id, "findings")
+}
+
+func TestAppleCaseInsensitiveChangeCanBeAccepted(t *testing.T) {
+	e := caseBaselineProject(t)
+	e.mustRun(e.root, "", "--", "true")
+	baselinePath := scan.BaselinePath(e.dataHome, e.id)
+	b, err := scan.LoadBaseline(baselinePath)
+	if err != nil || b == nil || b.Findings {
+		t.Fatalf("initial baseline = %+v, %v", b, err)
+	}
+
+	env := filepath.Join(e.root, ".envrc")
+	if err := os.WriteFile(env, []byte("export A=2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(e.root, "", "--", "true")
+	if r.code != 0 || !strings.Contains(r.stderr, "changed since the last clean session") {
+		t.Fatalf("change not reported: exit %d, %s", r.code, r.stderr)
+	}
+	if _, err := os.Stat(e.findingsPath()); err != nil {
+		t.Fatalf("findings not written: %v", err)
+	}
+
+	// Deleting the findings file is the user's review: the next session
+	// accepts the current state and stays quiet.
+	if err := os.Remove(e.findingsPath()); err != nil {
+		t.Fatal(err)
+	}
+	r = e.run(e.root, "", "--", "true")
+	if r.code != 0 || strings.Contains(r.stderr, "changed since the last clean session") {
+		t.Errorf("accepted change reported again: exit %d, %s", r.code, r.stderr)
+	}
+	b, err = scan.LoadBaseline(baselinePath)
+	if err != nil || b == nil || b.Findings {
+		t.Fatalf("baseline after acceptance = %+v, %v", b, err)
+	}
+	sum := sha256.Sum256([]byte("export A=2\n"))
+	if got := b.Files[env].Hash; got != hex.EncodeToString(sum[:]) {
+		t.Errorf("baseline hash = %q, want the edited .envrc", got)
+	}
+}
+
+func TestAppleCaseInsensitiveStrictAcceptsAfterReview(t *testing.T) {
+	e := caseBaselineProject(t)
+	e.mustRun(e.root, "", "--", "true")
+	if err := os.WriteFile(filepath.Join(e.root, ".envrc"), []byte("export A=2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.mustRun(e.root, "", "--", "true") // reports the finding
+
+	if r := e.run(e.root, "", "--strict", "--", "true"); r.code == 0 || !strings.Contains(r.stderr, "strict") {
+		t.Fatalf("--strict did not refuse: exit %d, %s", r.code, r.stderr)
+	}
+	if err := os.Remove(e.findingsPath()); err != nil {
+		t.Fatal(err)
+	}
+	r := e.run(e.root, "", "--strict", "--", "true")
+	if r.code != 0 || strings.Contains(r.stderr, "changed since the last clean session") {
+		t.Errorf("--strict did not start after review: exit %d, %s", r.code, r.stderr)
+	}
+}
+
+// caseSensitiveProject creates a project on a case-sensitive APFS disk
+// image, which is what the macOS docs recommend.
+func caseSensitiveProject(t *testing.T) *appleEnv {
+	t.Helper()
+	mnt, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-cs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dmg := filepath.Join(t.TempDir(), "cs.dmg")
+	out, err := exec.Command("hdiutil", "create", "-size", "200m", "-fs", "Case-sensitive APFS",
+		"-volname", "ASBTest", dmg).CombinedOutput()
+	if err != nil {
+		_ = os.RemoveAll(mnt)
+		t.Fatalf("hdiutil create: %v\n%s", err, out)
+	}
+	if out, err := exec.Command("hdiutil", "attach", dmg, "-nobrowse", "-mountpoint", mnt).CombinedOutput(); err != nil {
+		_ = os.RemoveAll(mnt)
+		t.Fatalf("hdiutil attach: %v\n%s", err, out)
+	}
+	t.Cleanup(func() {
+		_ = exec.Command("hdiutil", "detach", mnt).Run()
+		_ = os.RemoveAll(mnt)
+	})
+	proj := filepath.Join(mnt, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return newAppleProjectAt(t, proj, openAppleConfigNoOptIn)
+}
+
+func TestAppleProtectedFilesOnCaseSensitiveVolume(t *testing.T) {
+	e := caseSensitiveProject(t)
+	// init writes and trusts .agent-sandbox/ (no TTY prompt).
+	e.mustRun(e.root, "", "init")
+	if err := os.MkdirAll(filepath.Join(e.root, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.root, ".claude", "settings.json"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{".git/config", ".git/hooks/x", ".claude/settings.json", ".agent-sandbox/config.toml"} {
+		r := e.run(e.root, "", "--", "sh", "-c", "echo x >> "+target)
+		if r.code == 0 {
+			t.Errorf("writing %s succeeded; stdout %q stderr %q", target, r.stdout, r.stderr)
+		}
+	}
+}
+
+// hostServer starts an HTTP server on the Mac that answers 200. It returns
+// the port and a cleanup.
+func hostServer(t *testing.T, bind string) (int, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", bind+":0")
+	if err != nil {
+		t.Fatalf("listening on %s: %v", bind, err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "host\n")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = srv.Close() }
+}
+
+// peerServer starts a container on the default network with a live HTTP
+// server and returns its address.
+func peerServer(t *testing.T) string {
+	t.Helper()
+	addr, _ := peerServerOn(t, "default")
+	return addr
+}
+
+// peerServerOn is peerServer on the given network; it also returns the
+// peer's name, so a test can remove it before the network.
+func peerServerOn(t *testing.T, network string) (string, string) {
+	t.Helper()
+	name := fmt.Sprintf("asb-it-peer-%d", time.Now().UnixNano())
+	if out, err := exec.Command("container", "run", "-d", "--name", name, "--network", network,
+		"python:3.12-slim", "python", "-m", "http.server", "8080", "--bind", "0.0.0.0").CombinedOutput(); err != nil {
+		t.Fatalf("peer container: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("container", "delete", "--force", name).Run() })
+	addr := ""
+	for range 100 {
+		var cs []struct {
+			ID     string `json:"id"`
+			Status struct {
+				Networks []struct {
+					IPv4 string `json:"ipv4Address"`
+				} `json:"networks"`
+			} `json:"status"`
+		}
+		out, _ := exec.Command("container", "list", "--all", "--format", "json").Output()
+		_ = json.Unmarshal(out, &cs)
+		for _, c := range cs {
+			if c.ID == name && len(c.Status.Networks) > 0 {
+				addr, _, _ = strings.Cut(c.Status.Networks[0].IPv4, "/")
+			}
+		}
+		// Do not probe from the host: the test binary is not trusted by
+		// macOS's application firewall. The peer proves itself inside its
+		// own network namespace instead.
+		if addr != "" {
+			probe := exec.Command("container", "exec", name, "python", "-c",
+				"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)")
+			if probe.Run() == nil {
+				return addr, name
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("peer %s never answered on %s:8080", name, addr)
+	return "", ""
+}
+
+// curlCode is a shell fragment printing "name=<http code>" on success and
+// "name=blocked" on any curl failure.
+func curlCode(name, url string, extra ...string) string {
+	return fmt.Sprintf(`if curl -sS %s -o /dev/null -w '%%{http_code}' --fail '%s' >/tmp/%s.out 2>/tmp/%s.err; then echo "%s=$(cat /tmp/%s.out)"; else echo "%s=blocked"; fi`,
+		strings.Join(extra, " "), url, name, name, name, name, name)
+}
+
+// curlProbe prints the curl exit code, HTTP code and stderr so a test can
+// tell an nftables reject (curl 7, "No route to host") from vmnet's
+// accept-then-close (curl 52/56, "Empty reply from server").
+func curlProbe(name, url string, extra ...string) string {
+	return fmt.Sprintf(`curl -sS %s -o /tmp/%s.out -w '%%{http_code}' '%s' >/tmp/%s.code 2>/tmp/%s.err; rc=$?; echo "%s_rc=$rc"; echo "%s_code=$(cat /tmp/%s.code)"; echo "%s_err=$(cat /tmp/%s.err)"`,
+		strings.Join(extra, " "), name, url, name, name, name, name, name, name, name)
+}
+
+func TestAppleRestrictedNetwork(t *testing.T) {
+	cfg := "network = \"restricted\"\nresources = { memory = \"4g\", cpus = 2, pids = 512 }\nallow_case_insensitive_fs = true\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+
+	gwPort, closeGW := hostServer(t, "0.0.0.0")
+	defer closeGW()
+	peer := peerServer(t)
+
+	var lanPort int
+	var lanIP string
+	var closeLAN func()
+	for _, p := range hostAddrs(t) {
+		if p.Addr().Is4() && !p.Addr().IsLoopback() && !vmnetPool.Overlaps(p) {
+			if port, closeFn, err := tryHostServer(p.Addr().String()); err == nil {
+				lanPort, lanIP, closeLAN = port, p.Addr().String(), closeFn
+				break
+			}
+		}
+	}
+	if closeLAN != nil {
+		defer closeLAN()
+	}
+
+	var ula string
+	for _, p := range hostAddrs(t) {
+		if p.Addr().Is6() && netip.MustParsePrefix("fc00::/7").Contains(p.Addr()) && !p.Addr().IsLinkLocalUnicast() {
+			if port, closeFn, err := tryHostServer("[" + p.Addr().String() + "]"); err == nil {
+				ula = fmt.Sprintf("[%s]:%d", p.Addr().String(), port)
+				defer closeFn()
+				break
+			}
+		}
+	}
+
+	script := curlCode("https", "https://example.com", "-m 15") + "\n" +
+		curlProbe("gw", fmt.Sprintf("http://'\"$gw\"':%d/", gwPort), "-m 3") + "\n" +
+		curlCode("peer", fmt.Sprintf("http://%s:8080/", peer), "-m 5")
+	if lanPort != 0 {
+		script += "\n" + curlCode("lan", fmt.Sprintf("http://%s:%d/", lanIP, lanPort), "-m 3")
+	}
+	if ula != "" {
+		script += "\n" + curlCode("ula", "http://"+ula+"/", "-m 3", "-g")
+	}
+	got := e.mustRun(e.root, "", "--", "sh", "-c", ownGateway+script)
+	if !strings.HasPrefix(got, "https=200\n") || !strings.Contains(got, "peer=blocked\n") {
+		t.Errorf("restricted network:\n%s", got)
+	}
+	// The gateway is rejected by nftables: curl fails fast with EHOSTUNREACH
+	// before vmnet can accept and close the connection. If the reject rule
+	// were missing, this would look like open mode (empty reply, rc 52).
+	if !strings.Contains(got, "gw_rc=7\n") || strings.Contains(got, "Empty reply") {
+		t.Errorf("gateway was not rejected before vmnet accepted it:\n%s", got)
+	}
+	if lanPort != 0 && !strings.Contains(got, "lan=blocked\n") {
+		t.Errorf("LAN address was not blocked:\n%s", got)
+	}
+	if ula != "" && !strings.Contains(got, "ula=blocked\n") {
+		t.Errorf("ULA address was not blocked:\n%s", got)
+	}
+}
+
+func TestAppleAllowlistNetwork(t *testing.T) {
+	cfg := "network = \"allowlist\"\nallow_domains = [\"example.com\"]\nresources = { memory = \"4g\", cpus = 2, pids = 512 }\nallow_case_insensitive_fs = true\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	peer := peerServer(t)
+
+	script := curlCode("allowed", "https://example.com", "-m 15") + "\n" +
+		curlCode("denied", "https://wikipedia.org", "-m 10") + "\n" +
+		curlCode("peer", fmt.Sprintf("http://%s:8080/", peer), "-m 3")
+	got := e.mustRun(e.root, "", "--", "sh", "-c", script)
+	if want := "allowed=200\ndenied=blocked\npeer=blocked\n"; got != want {
+		t.Errorf("allowlist network:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestAppleOpenNetwork(t *testing.T) {
+	e := newAppleProject(t)
+	peer := peerServer(t)
+	gwPort, closeGW := hostServer(t, "0.0.0.0")
+	defer closeGW()
+	// vmnet accepts the TCP connection to the gateway and closes it before
+	// the Mac's listener sees a request, so a non-DNS port gets an empty
+	// reply rather than a connect failure. This is the contrast that makes
+	// the restricted-mode gateway assertion meaningful.
+	script := curlCode("https", "https://example.com", "-m 15") + "\n" +
+		curlCode("peer", fmt.Sprintf("http://%s:8080/", peer), "-m 5") + "\n" +
+		curlProbe("gw", fmt.Sprintf("http://'\"$gw\"':%d/", gwPort), "-m 3")
+	got := e.mustRun(e.root, "", "--", "sh", "-c", ownGateway+script)
+	// The peer is on the default network: each sandbox has its own, so even
+	// open mode cannot reach other containers, as on Linux.
+	if !strings.HasPrefix(got, "https=200\npeer=blocked\n") {
+		t.Errorf("open network:\n%s", got)
+	}
+	if !strings.Contains(got, "gw_rc=52\n") && !strings.Contains(got, "gw_rc=56\n") {
+		t.Errorf("gateway did not show vmnet's accept-then-close in open mode:\n%s", got)
+	}
+}
+
+// ownGateway sets $gw to the sandbox network's gateway (the Mac), which is
+// also its nameserver.
+const ownGateway = "gw=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)\n"
+
+// vmnetPool is where Apple container allocates sandbox networks.
+var vmnetPool = netip.MustParsePrefix("192.168.64.0/18")
+
+// networks lists the names of this project's Apple container networks.
+func (e *appleEnv) networks() []string {
+	var ns []struct {
+		ID            string `json:"id"`
+		Configuration struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"configuration"`
+	}
+	out, _ := exec.Command("container", "network", "list", "--format", "json").Output()
+	_ = json.Unmarshal(out, &ns)
+	var mine []string
+	for _, n := range ns {
+		if n.Configuration.Labels[labels.ProjectID] == e.id {
+			mine = append(mine, n.ID)
+		}
+	}
+	return mine
+}
+
+// Each sandbox has its own network, as pasta gives each Linux sandbox its
+// own namespace. A server next to sandbox A (a stand-in for A, on A's
+// network) is reachable from A and not from sandbox B. stop removes it.
+func TestAppleSandboxesHaveTheirOwnNetworks(t *testing.T) {
+	a, b := newAppleProject(t), newAppleProject(t)
+	a.mustRun(a.root, "", "--", "true")
+	name := project.ContainerName(a.id, "default")
+	if got := a.networks(); len(got) != 1 || got[0] != name {
+		t.Fatalf("networks of A = %q, want [%s]", got, name)
+	}
+	peer, peerName := peerServerOn(t, name)
+	probe := curlCode("peer", fmt.Sprintf("http://%s:8080/", peer), "-m 5")
+	if got := a.mustRun(a.root, "", "--", "sh", "-c", probe); got != "peer=200\n" {
+		t.Errorf("from A to its own network: %q", got)
+	}
+	if got := b.mustRun(b.root, "", "--", "sh", "-c", curlCode("https", "https://example.com", "-m 15")+"\n"+probe); got != "https=200\npeer=blocked\n" {
+		t.Errorf("from B to A's network: %q", got)
+	}
+	if out, err := exec.Command("container", "delete", "--force", peerName).CombinedOutput(); err != nil {
+		t.Fatalf("removing the peer: %v\n%s", err, out)
+	}
+	a.mustRun(a.root, "", "stop")
+	if got := a.networks(); len(got) != 0 {
+		t.Errorf("stop left networks %q", got)
+	}
+}
+
+func mustHomeDir(t *testing.T) string {
+	t.Helper()
+	root, err := os.MkdirTemp(os.Getenv("HOME"), ".asb-it-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	return root
+}
+
+func hostAddrs(t *testing.T) []netip.Prefix {
+	t.Helper()
+	as, err := initd.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return as
+}
+
+func tryHostServer(bind string) (int, func(), error) {
+	ln, err := net.Listen("tcp", bind+":0")
+	if err != nil {
+		return 0, nil, err
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "host\n")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = srv.Close() }, nil
+}
+
+type appleContainerInfo struct {
+	ID            string `json:"id"`
+	Configuration struct {
+		Labels map[string]string `json:"labels"`
+	} `json:"configuration"`
+	Status struct {
+		State string `json:"state"`
+	} `json:"status"`
+}
+
+func (e *appleEnv) containers() []appleContainerInfo {
+	e.t.Helper()
+	var cs []appleContainerInfo
+	out, err := exec.Command("container", "list", "--all", "--format", "json").Output()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &cs); err != nil {
+		e.t.Fatal(err)
+	}
+	var mine []appleContainerInfo
+	for _, c := range cs {
+		if c.Configuration.Labels[labels.ProjectID] == e.id {
+			mine = append(mine, c)
+		}
+	}
+	return mine
+}
+
+func (e *appleEnv) volumes() []string {
+	e.t.Helper()
+	var vs []struct {
+		Configuration struct {
+			Name   string            `json:"name"`
+			Labels map[string]string `json:"labels"`
+		} `json:"configuration"`
+	}
+	out, err := exec.Command("container", "volume", "list", "--format", "json").Output()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &vs); err != nil {
+		e.t.Fatal(err)
+	}
+	var names []string
+	for _, v := range vs {
+		if v.Configuration.Labels[labels.ProjectID] == e.id {
+			names = append(names, v.Configuration.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (e *appleEnv) projectImages() []string {
+	e.t.Helper()
+	var is []struct {
+		Configuration struct {
+			Name string `json:"name"`
+		} `json:"configuration"`
+	}
+	out, err := exec.Command("container", "image", "list", "--format", "json").Output()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &is); err != nil {
+		e.t.Fatal(err)
+	}
+	var names []string
+	prefix := "localhost/asb-" + e.id + ":"
+	for _, im := range is {
+		if strings.HasPrefix(im.Configuration.Name, prefix) {
+			names = append(names, im.Configuration.Name)
+		}
+	}
+	return names
+}
+
+func TestAppleIdleTimeoutStopsContainer(t *testing.T) {
+	cfg := "network = \"open\"\nidle_timeout = \"6s\"\nresources = { memory = \"4g\", cpus = 2, pids = 512 }\nallow_case_insensitive_fs = true\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	e.mustRun(e.root, "", "--", "true")
+	deadline := time.Now().Add(40 * time.Second)
+	for {
+		cs := e.containers()
+		if len(cs) == 1 && cs[0].Status.State == "stopped" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sandbox still %+v after the idle timeout", cs)
+		}
+		time.Sleep(time.Second)
+	}
+	// The next run removes the stopped container and starts fresh, silently.
+	r := e.run(e.root, "", "--", "true")
+	if r.code != 0 || r.stderr != "" {
+		t.Errorf("restart after idle: exit %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+// Apple's CLI has no exit code for a stopped container. A sandbox killed
+// from outside (its _init never logged the exit marker) is reported with its
+// logs on the next run, as Linux reports a non-zero exit, not dropped silently.
+func TestAppleKilledSandboxIsReported(t *testing.T) {
+	e := newAppleProject(t)
+	e.mustRun(e.root, "", "--", "true")
+	name := project.ContainerName(e.id, "default")
+	if out, err := exec.Command("container", "kill", "--signal", "KILL", name).CombinedOutput(); err != nil {
+		t.Fatalf("container kill: %v: %s", err, out)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		cs := e.containers()
+		if len(cs) == 1 && cs[0].Status.State == "stopped" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sandbox still %+v after kill", cs)
+		}
+		time.Sleep(time.Second)
+	}
+	r := e.run(e.root, "", "--", "true")
+	if r.code != 0 || !strings.Contains(r.stderr, "stopped without reporting an exit code; its logs:") {
+		t.Errorf("run after kill: exit %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+func TestAppleParallelInvocationsShareOneContainer(t *testing.T) {
+	e := newAppleProject(t)
+	var wg sync.WaitGroup
+	results := make([]result, 5)
+	for i := range results {
+		wg.Go(func() { results[i] = e.run(e.root, "", "--", "true") })
+	}
+	wg.Wait()
+	for i, r := range results {
+		if r.code != 0 {
+			t.Errorf("invocation %d: exit %d: %s", i, r.code, r.stderr)
+		}
+	}
+	if cs := e.containers(); len(cs) != 1 {
+		t.Errorf("containers = %d, want 1", len(cs))
+	}
+}
+
+func TestAppleSessionCountAndStop(t *testing.T) {
+	e := newAppleProject(t)
+	e.mustRun(e.root, "", "--", "sh", "-c", "sleep 60 >/dev/null 2>&1 &")
+	// status asks the guest's _sessions, which counts the background sleep.
+	deadline := time.Now().Add(10 * time.Second)
+	sessions := ""
+	for {
+		out := e.mustRun(e.root, "", "status")
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		if len(lines) > 1 {
+			f := strings.Fields(lines[1])
+			if len(f) > 4 {
+				sessions = f[4]
+			}
+		}
+		if sessions == "1" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if sessions != "1" {
+		t.Errorf("status sessions = %q, want 1", sessions)
+	}
+	if r := e.run(e.root, "", "stop", "-n", "default"); r.code != 0 {
+		t.Errorf("stop: exit %d, stderr %s", r.code, r.stderr)
+	}
+	if cs := e.containers(); len(cs) == 1 && cs[0].Status.State == "running" {
+		t.Error("stop left the sandbox running")
+	}
+}
+
+func TestApplePruneProject(t *testing.T) {
+	e := newAppleProject(t)
+	e.mustRun(e.root, "", "init")
+	e.mustRun(e.root, "", "--", "true")
+	if got := e.projectImages(); len(got) != 1 {
+		t.Fatalf("project images = %q, want 1", got)
+	}
+
+	// A decoy volume named like the project's own, without labels, stays.
+	decoy := "asb-" + e.id + "-decoy"
+	if out, err := exec.Command("container", "volume", "create", decoy).CombinedOutput(); err != nil {
+		t.Fatalf("volume create: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("container", "volume", "delete", decoy).Run() })
+
+	// Without --force a running sandbox keeps itself and its volumes.
+	e.mustRun(e.root, "", "prune", "all", "-y")
+	if cs := e.containers(); len(cs) != 1 || cs[0].Status.State != "running" {
+		t.Errorf("containers after prune without --force = %+v", cs)
+	}
+	if vs := e.volumes(); len(vs) == 0 {
+		t.Error("prune removed the volumes of a running sandbox")
+	}
+
+	e.mustRun(e.root, "", "prune", "all", "-y", "--force")
+	if cs := e.containers(); len(cs) != 0 {
+		t.Errorf("containers after prune --force = %+v", cs)
+	}
+	if vs := e.volumes(); len(vs) != 0 {
+		t.Errorf("volumes after prune --force = %q", vs)
+	}
+	if ns := e.networks(); len(ns) != 0 {
+		t.Errorf("networks after prune --force = %q", ns)
+	}
+	if is := e.projectImages(); len(is) != 0 {
+		t.Errorf("project images after prune --force = %q", is)
+	}
+	if _, err := os.Stat(filepath.Join(e.dataHome, "trust", e.id)); !os.IsNotExist(err) {
+		t.Errorf("trust record survived prune: %v", err)
+	}
+	if exec.Command("container", "volume", "inspect", decoy).Run() != nil {
+		t.Error("prune removed an unlabelled volume")
+	}
+}
+
+func newAppleWorktreeProject(t *testing.T) *appleEnv {
+	t.Helper()
+	cfg := "network = \"open\"\nresources = { memory = \"4g\", cpus = 2, pids = 512 }\nallow_case_insensitive_fs = true\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	for _, args := range [][]string{
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+		{"config", "extensions.worktreeConfig", "true"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", e.root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(e.root, "README.md"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "README.md"}, {"commit", "-qm", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", e.root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return e
+}
+
+func (e *appleEnv) worktreePath() string {
+	return filepath.Join(e.dataHome, "worktrees", e.id, "wt")
+}
+
+func (e *appleEnv) wt(args ...string) result {
+	return e.run(e.root, "", append([]string{"-n", "wt", "--git", "worktree", "--"}, args...)...)
+}
+
+func TestAppleWorktreeCommitsAndProtectedRefs(t *testing.T) {
+	e := newAppleWorktreeProject(t)
+	out := e.mustRun(e.root, "", "-n", "wt", "--git", "worktree", "--", "sh", "-c",
+		"git rev-parse --abbrev-ref HEAD; pwd")
+	if want := "asb/wt\n" + e.worktreePath() + "\n"; out != want {
+		t.Fatalf("worktree session = %q, want %q", out, want)
+	}
+	e.mustRun(e.root, "", "-n", "wt", "--git", "worktree", "--", "sh", "-c",
+		"echo x > f && git add f && git commit -qm work")
+	cmd := exec.Command("git", "-C", e.worktreePath(), "log", "-1", "--format=%s")
+	if out, err := cmd.Output(); err != nil || string(out) != "work\n" {
+		t.Errorf("host sees commit = %q, %v", out, err)
+	}
+	// Only asb/* refs are writable: main stays read-only.
+	r := e.wt("sh", "-c", "git update-ref refs/heads/main HEAD")
+	if r.code == 0 {
+		t.Error("updating refs/heads/main succeeded")
+	}
+	main, _ := exec.Command("git", "-C", e.root, "rev-parse", "refs/heads/main").Output()
+	host, _ := exec.Command("git", "-C", e.root, "rev-parse", "HEAD").Output()
+	if string(main) != string(host) {
+		t.Errorf("host main moved: %q, want %q", main, host)
+	}
+	// The worktree's .git file is read-only.
+	if r := e.wt("sh", "-c", "echo x >> .git"); r.code == 0 {
+		t.Error("writing the worktree .git file succeeded")
+	}
+}
+
+func TestAppleReadOnlyFileMount(t *testing.T) {
+	srcDir, err := os.MkdirTemp(os.Getenv("HOME"), "asb-kube-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(srcDir) })
+	src := filepath.Join(srcDir, "kind.yaml")
+	if err := os.WriteFile(src, []byte("apiVersion: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := openAppleConfig + "mounts = [{ src = " + strconv.Quote(src) + ", dst = \"~/.kube/config\", ro = true }]\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	if got := e.mustRun(e.root, "", "--", "cat", os.Getenv("HOME")+"/.kube/config"); got != "apiVersion: v1\n" {
+		t.Errorf("read-only mount content = %q", got)
+	}
+	if r := e.run(e.root, "", "--", "sh", "-c", "echo x >> ~/.kube/config"); r.code == 0 {
+		t.Error("writing the read-only file mount succeeded")
+	}
+	cs := e.containers()
+	if len(cs) != 1 {
+		t.Fatalf("containers = %+v", cs)
+	}
+	staged := filepath.Join(e.dataHome, "staged", cs[0].ID)
+	if _, err := os.Stat(staged); err != nil {
+		t.Errorf("staged copy missing while the sandbox runs: %v", err)
+	}
+	e.mustRun(e.root, "", "stop")
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Errorf("staged copy survived stop: %v", err)
+	}
+
+	// A fresh sandbox stages again; prune removes it with the container.
+	e.mustRun(e.root, "", "--", "true")
+	cs = e.containers()
+	if len(cs) != 1 {
+		t.Fatalf("containers after restart = %+v", cs)
+	}
+	staged = filepath.Join(e.dataHome, "staged", cs[0].ID)
+	if _, err := os.Stat(staged); err != nil {
+		t.Errorf("staged copy missing for the restarted sandbox: %v", err)
+	}
+	e.mustRun(e.root, "", "prune", "all", "-y", "--force")
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Errorf("staged copy survived prune: %v", err)
+	}
+}
+
+// A read-write file mount behaves as podman's single-file bind mount on
+// Linux: writes in place reach the host file and back, also after the host
+// looks the file up by its own path; replacing it by rename fails, so an
+// editor's atomic save does too. Its directory is shared only until
+// _init has bound the file: sessions cannot reach the file's siblings.
+func TestAppleReadWriteFileMount(t *testing.T) {
+	srcDir, err := os.MkdirTemp(os.Getenv("HOME"), "asb-rw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(srcDir) })
+	src := filepath.Join(srcDir, "settings.json")
+	if err := os.WriteFile(src, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "sibling-secret"), []byte("s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := openAppleConfig + "mounts = [{ src = " + strconv.Quote(src) + ", dst = \"~/.tool/settings.json\" }]\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	f := os.Getenv("HOME") + "/.tool/settings.json"
+	if got := e.mustRun(e.root, "", "--", "sh", "-c", "cat "+f+" && echo guest >> "+f); got != "{}\n" {
+		t.Errorf("read-write mount content = %q", got)
+	}
+	if b, _ := os.ReadFile(src); string(b) != "{}\nguest\n" {
+		t.Errorf("host file after a guest write = %q", b)
+	}
+	for i := range 3 {
+		want := fmt.Sprintf("host%d\n", i)
+		if err := os.WriteFile(src, []byte(want), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(src); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.mustRun(e.root, "", "--", "cat", f); got != want {
+			t.Errorf("guest view after host write %d = %q", i, got)
+		}
+	}
+	probe := "ls -A /run/asb-shares/0; echo mounts=$(grep -c asb-shares /proc/self/mountinfo)"
+	got := e.mustRun(e.root, "", "--", "sh", "-c", probe)
+	if got != "mounts=0\n" {
+		t.Errorf("the shared directory is reachable from a session:\n%s", got)
+	}
+	r := e.run(e.root, "", "--", "sh", "-c", "echo new > ~/settings.tmp && mv ~/settings.tmp "+f)
+	// EACCES here (the mount point's parent is _init's, as podman's is),
+	// EBUSY where the parent is writable: either way the host file stays.
+	if r.code == 0 {
+		t.Errorf("rename over the mount succeeded: %q", r.stderr)
+	}
+	e.mustRun(e.root, "", "stop")
+	if b, err := os.ReadFile(src); err != nil || string(b) != "host2\n" {
+		t.Errorf("host file after stop = %q, %v", b, err)
+	}
+}
+
+// A sandbox that stopped (idle timeout) is replaced on the next run. Its
+// staged file mounts must be staged for the replacement, not removed with
+// the old container after being prepared for the new one.
+func TestAppleFileMountsSurviveIdleRestart(t *testing.T) {
+	srcDir, err := os.MkdirTemp(os.Getenv("HOME"), "asb-kube-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(srcDir) })
+	src := filepath.Join(srcDir, "kind.yaml")
+	if err := os.WriteFile(src, []byte("apiVersion: v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := openAppleConfig + "idle_timeout = \"6s\"\n" +
+		"mounts = [{ src = " + strconv.Quote(src) + ", dst = \"~/.kube/config\", ro = true }]\n"
+	e := newAppleProjectAt(t, mustHomeDir(t), cfg)
+	e.mustRun(e.root, "", "--", "true")
+	deadline := time.Now().Add(40 * time.Second)
+	for {
+		cs := e.containers()
+		if len(cs) == 1 && cs[0].Status.State == "stopped" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sandbox still %+v after the idle timeout", cs)
+		}
+		time.Sleep(time.Second)
+	}
+	r := e.run(e.root, "", "--", "cat", os.Getenv("HOME")+"/.kube/config")
+	if r.code != 0 || r.stdout != "apiVersion: v1\n" {
+		t.Errorf("after idle restart: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestAppleCachesAndHomeSeed(t *testing.T) {
+	e := newAppleProjectAt(t, mustHomeDir(t), openAppleConfig+"caches = [\"go\"]\n")
+	seedDir := filepath.Join(e.cfgHome, "agent-sandbox", "home")
+	if err := os.MkdirAll(seedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, "seed.txt"), []byte("seeded\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := e.mustRun(e.root, "", "--", "sh", "-c",
+		"cat ~/seed.txt; touch $GOCACHE/x $GOMODCACHE/y && echo caches-ok")
+	if got != "seeded\ncaches-ok\n" {
+		t.Errorf("seed/caches = %q", got)
+	}
+}
+
+func TestAppleProjectContainerfile(t *testing.T) {
+	e := newAppleProject(t)
+	e.mustRun(e.root, "", "init")
+	cf := "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nRUN dnf -y install golang && dnf clean all\n"
+	if err := os.WriteFile(filepath.Join(e.root, ".agent-sandbox", "Containerfile"), []byte(cf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := trust.Evaluate(e.root, trust.NewStore(e.dataHome, e.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.State != trust.Untrusted {
+		t.Fatalf("edited Containerfile state = %v", c.State)
+	}
+	if err := c.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	out := e.mustRun(e.root, "", "--", "go", "version")
+	if !strings.HasPrefix(out, "go version go") {
+		t.Errorf("go version = %q", out)
+	}
+}
+
+// filesContaining scans small files only: a container dir also holds its VM
+// disk image, which must not be read into the test process.
+func filesContaining(root, value string) []string {
+	var found []string
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil || fi.Size() > 8<<20 {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(b), value) {
+			found = append(found, path)
+		}
+		return nil
+	})
+	return found
+}
+
+func TestAppleSessionSecretsArePerExec(t *testing.T) {
+	e := newAppleProject(t)
+	const key = "ASB_TEST_SECRET"
+	const first = "asb-secret-one-0123456789"
+	const second = "asb-secret-two-0123456789"
+	secretsPath := filepath.Join(e.cfgHome, "agent-sandbox", "secrets.env")
+	write := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(secretsPath, []byte(key+"="+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(first)
+	if got := e.mustRun(e.root, "", "--", "sh", "-c", `printf %s "$`+key+`"`); got != first {
+		t.Fatalf("first session secret = %q", got)
+	}
+
+	// Editing secrets takes effect on the next session without a restart:
+	// the file is no longer part of the run config or its hash.
+	write(second)
+	if got := e.mustRun(e.root, "", "--", "sh", "-c", `printf %s "$`+key+`"`); got != second {
+		t.Fatalf("second session secret = %q", got)
+	}
+
+	// The container's config and logs must not hold either value.
+	name := project.ContainerName(e.id, "default")
+	root := filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "com.apple.container")
+	for _, path := range []string{
+		filepath.Join(root, "containers", name),
+		filepath.Join(root, "logs"),
+		filepath.Join(root, "runtime-configuration.json"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		for _, value := range []string{first, second} {
+			for _, found := range filesContaining(path, value) {
+				t.Errorf("secret persisted in %s", found)
+			}
+		}
+	}
+}

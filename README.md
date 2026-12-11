@@ -1,7 +1,8 @@
 # agent-sandbox
 
-Run AI coding agents (`claude`, `opencode`, `pi`, ...) in permissive mode inside a per-project rootless podman
-container that can see only the project.
+Run AI coding agents (`claude`, `opencode`, `pi`, ...) in permissive mode inside a per-project sandbox that can see
+only the project. On Linux the sandbox is a rootless podman container; on macOS it is an Apple `container` container,
+one lightweight VM per sandbox.
 
 The agent may do anything inside the project. Outside it, it should be able to do as little as possible: no host
 secrets (`~/.ssh`, cloud credentials, other repos), no way to plant files the host later runs, no access to the host or
@@ -12,6 +13,8 @@ LAN by default, and optionally no exfiltration. The design and its reasoning are
 
 - Linux with rootless podman 5.0 or newer (developed on Fedora with podman 6, SELinux enforcing)
 - the `nf_tables` kernel module (`sudo modprobe nf_tables` if `_init` cannot apply its rules)
+- or macOS 26 or newer on Apple silicon, with Apple `container` 1.7.0 or newer (`brew install container`) and its
+  service running (`container system start`; agent-sandbox never starts it for you)
 - Go 1.27 to build
 
 ## Install
@@ -25,18 +28,40 @@ CGO_ENABLED=0 go install k8c.io/agent-sandbox/cmd/agent-sandbox@main
 `CGO_ENABLED=0` is required: the binary runs inside the sandbox as its init and must be static. Plain `go install`
 enables cgo whenever a C compiler is installed, and agent-sandbox refuses to start a sandbox from such a build.
 
+On macOS, `go install` builds a binary without the embedded Linux guest binary, so it cannot start a sandbox. Clone
+the repository and run `make install` (or `make build` and copy `dist/agent-sandbox`): on Apple silicon it first
+builds the linux/arm64 guest binary and embeds it in the darwin binary, so there is one file to install.
+
+Tagged [releases](https://github.com/kubermatic-labs/agent-sandbox/releases) also publish a darwin/arm64 archive whose
+binary already embeds the guest binary. Once a release exists, it can be installed instead of building:
+
+```sh
+VERSION=X.Y.Z  # a published release tag, without the leading v
+curl -fsSLO "https://github.com/kubermatic-labs/agent-sandbox/releases/download/v${VERSION}/agent-sandbox_${VERSION}_darwin_arm64.tar.gz"
+tar -xzf "agent-sandbox_${VERSION}_darwin_arm64.tar.gz" agent-sandbox
+install -m 0755 agent-sandbox /usr/local/bin/  # or another directory on $PATH
+```
+
+The release binary is not notarized. `curl` does not quarantine the download, but an archive downloaded with a browser
+is, and Gatekeeper then refuses to run the binary: remove the flag with `xattr -d com.apple.quarantine agent-sandbox`.
+
 ## Development
 
 ```sh
-make build          # will build a binary to dist/agent-sandbox
-make install        # will build a binary to $GOBIN/agent-sandbox
+make build          # will build a binary to dist/agent-sandbox (macOS: embeds the linux/arm64 guest binary)
+make install        # will build a binary to $GOBIN/agent-sandbox (macOS: same)
 make test           # unit tests
-make integration    # real rootless podman; each escape attempt must fail
+make integration    # real runtime: rootless podman on Linux, Apple container on macOS; each escape attempt must fail
 make lint
 ```
 
 The integration tests use `AGENT_SANDBOX_CONFIG_DIR` and `AGENT_SANDBOX_DATA_DIR` to keep their state out of yours;
-they never change `XDG_*`, which would also move podman's own configuration and image store.
+they never change `XDG_*`, which would also move podman's own configuration and image store. On macOS, integration
+projects live under `$HOME` (not `$TMPDIR`, which is also the runtime dir).
+
+For the macOS/Apple container change, the Linux (podman) integration suite was not re-run on a Linux host. Linux
+behaviour is covered by the frozen, byte-identical podman goldens and the Linux unit tests; run `make integration` on a
+Linux box to repeat the escape tests there.
 
 Agents can authenticate through `~/.config/agent-sandbox/secrets.env` (see [Secrets](#secrets)):
 
@@ -46,12 +71,77 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "<token>" > ~/.config/agent-sandbox/secret
 chmod 600 ~/.config/agent-sandbox/secrets.env
 ```
 
+## macOS (Apple container)
+
+Requirements: macOS 26 or newer, Apple silicon (Intel Macs are not supported), Apple `container` 1.7.0 or newer.
+Install it with `brew install container`, then start its service once:
+
+```sh
+container system start
+agent-sandbox status --all        # prints the "container system start" hint if the service is stopped
+```
+
+`agent-sandbox` picks the runtime by OS: podman on Linux, Apple `container` on macOS. There is no podman path on macOS.
+
+Differences on macOS:
+
+- **One VM per sandbox.** Apple `container` gives every container its own lightweight VM, so there is no shared VM
+  that mounts all of `$HOME` (as podman machine would). Isolation between projects is therefore stronger than one
+  shared Linux VM; inside one sandbox, the guest kernel is still shared by its sessions.
+- **podman's seccomp profile, applied by agent-sandbox.** Apple `container` applies no seccomp filter and has no user
+  namespace or `no-new-privileges`. `_init` installs podman's default seccomp profile (the same file, evaluated for the
+  same capabilities as a Linux sandbox) on itself and the allowlist proxy, and every command goes through a small
+  `_session` shim that sets `no_new_privs`, installs the same filter, verifies the uid, capability and seccomp state,
+  and only then execs. Sessions run as your uid with no capabilities; `su` and setuid binaries cannot regain the
+  sandbox's `NET_ADMIN`/`SYS_ADMIN`.
+- **Directories only.** Apple `container` cannot mount a single file. Read-only files inside the project (`.envrc`,
+  `.claude/settings.json`, ...) are bound read-only inside the guest by `_init`; a read-only `mounts` entry for a file
+  is staged into a directory and bound the same way. A **read-write single-file** `mounts` entry works as on Linux
+  (edits flow both ways), but only if the file's folder could itself be mounted read-write: that whole folder is
+  shared with the sandbox's VM while it runs (`_init` binds the file and detaches the folder before any session
+  starts, so sessions see only the file). A folder that is `$HOME`, protected (`~/.ssh`, `~/.config`, `~/Library`,
+  ...) or contains anything protected is refused, so `~/todo.txt` or `~/.gitconfig` cannot be mounted read-write;
+  move such a file into a folder of its own (for example `~/notes/todo.txt`) and mount it from there.
+- **Same hostname as on Linux.** Apple `container` has no `--hostname`; `_init` sets `asb-<project directory>` before
+  dropping privileges.
+- **`nproc` instead of `--pids-limit`.** `resources.pids` becomes `--ulimit nproc=<pids>`. It counts processes per uid,
+  but every sandbox is its own VM and all its sessions run as your uid, so it limits the sandbox as `--pids-limit` does.
+- **One network per sandbox.** Each sandbox gets its own Apple `container` network, named after it, as pasta gives each
+  Linux sandbox its own namespace: sandboxes cannot reach each other or Apple's builder VM, in any mode. The Mac is the
+  network's gateway (`x.y.z.1`) and the only DNS server accepted in `restricted` and `allowlist` mode. `stop` and
+  `prune` remove it. Apple allocates at most 63 such networks automatically; agent-sandbox refuses to create more (run
+  `agent-sandbox prune`), because Apple's network helper hangs instead of failing.
+- **Exit codes of stopped sandboxes.** Apple `container` does not report them; `_init` logs its exit code last, so a
+  sandbox that failed is reported with its logs on the next run, as on Linux. One killed from outside is reported as
+  stopped without an exit code.
+- **No `top`.** `status` counts sessions by running `agent-sandbox _sessions` in the guest.
+- **Case-insensitive APFS.** The default macOS volume treats `.ENVRC` and `.envrc` as the same file, so a differently
+  cased write can modify a read-only-protected file on the host. agent-sandbox refuses to start when the project, the
+  worktree, the main `.git` or a read-write `mounts` source is on such a volume. Either keep projects on a case-sensitive volume:
+
+  ```sh
+  diskutil apfs addVolume <container-disk> "Case-sensitive APFS" Code
+  # move the projects there, or create them there, then use that path
+  ```
+
+  or set `allow_case_insensitive_fs = true` in `~/.config/agent-sandbox/config.toml` (global only; a project config
+  setting it is an error) to accept detection instead of prevention: protected files are hashed before each session,
+  changes are reported afterwards, and the post-session scan matches the deny-list case-insensitively. After reviewing
+  a change, delete the findings file to accept the current state as the new baseline; `--strict` blocks until you do.
+  This is a documented residual risk, not equivalent protection.
+- **Builder flake.** Apple `container`'s BuildKit builder can occasionally wedge (`container build` hangs, its logs
+  repeat `reset healthcheck failure`). Interrupt it, run `container builder delete` and retry; a failed or
+  interrupted build names this fix. agent-sandbox does not delete the builder itself, since that drops its cache.
+
+`make integration` on macOS runs the Apple-container tests (first session and escape attempts, network modes, case
+gate, lifecycle, worktrees, mounts); the podman integration suite is Linux-only.
+
 ## Secrets
 
 Each project gets its own home volume, so a `claude login` or `opencode auth login` inside one sandbox does not carry
 over to the next, and host logins (`~/.claude`, `~/.config/opencode`, ...) are never mounted. Instead, agent credentials
-live in one file, `~/.config/agent-sandbox/secrets.env`, which is passed to every sandbox of every project as
-environment variables (`podman run --env-file`):
+live in one file, `~/.config/agent-sandbox/secrets.env`, which is passed to every sandbox session as environment
+variables:
 
 ```sh
 # ~/.config/agent-sandbox/secrets.env, one KEY=value per line
@@ -64,10 +154,13 @@ OPENAI_API_KEY=sk-...
   refuses to start and prints the `chmod` to run.
 - It is global only. A project's `.agent-sandbox/config.toml` cannot name another env file, and `env` there is for
   non-secret settings: it is part of the repository and shown in the trust prompt.
-- It is read when the sandbox container starts. Editing it does not affect a running sandbox; run
-  `agent-sandbox stop` (or `--replace`) to pick up new values. Creating or deleting the file changes the sandbox's
-  config, so new sessions are refused until it is restarted.
-- Values are visible on the host to anyone who can run `podman inspect` as your user.
+- On Linux it is read when the sandbox container starts (`podman run --env-file`); editing it does not affect a
+  running sandbox, so run `agent-sandbox stop` (or `--replace`) to pick up new values. On macOS each
+  `container exec` session receives the values in its own process environment, with only the key names in argv;
+  PID 1 and the allowlist proxy never receive them and no secrets file is created. Editing the file takes effect on
+  the next session without restarting; creating or deleting it likewise affects the next session.
+- On Linux, values are visible on the host to anyone who can run `podman inspect` as your user. On macOS the
+  values are only in the exec process environment and are not written to disk by agent-sandbox.
 - Put only what the agents need there. Everything in it is readable by the agent (see
   [Residual risks](#residual-risks)); use narrowly scoped tokens you can revoke, not personal long-lived keys. For
   other credentials a project needs (a kubeconfig, a registry token), prefer a read-only entry in `mounts` scoped to
@@ -129,9 +222,16 @@ git_user_name  = ""                 # worktree mode commit identity, default "ag
 git_user_email = ""                 # default "agent-sandbox@localhost"
 ```
 
+`allow_case_insensitive_fs = true` is **global only** (`~/.config/agent-sandbox/config.toml`) and off by default. On macOS,
+where the default APFS volume is case-insensitive, agent-sandbox refuses to start when the project or a read-write `mounts`
+source lies on such a volume, unless this opt-in is set: otherwise writing `.ENVRC` would modify the read-only-protected `.envrc`
+on the host. With the opt-in, protected files are hashed before each session and changes are reported afterwards; the
+post-session scan also matches the deny-list case-insensitively. A project config setting this key is an error.
+
 `mounts` refuses anything that would undo the sandbox: `/`, `$HOME`, system dirs, `$XDG_RUNTIME_DIR` (the podman
 socket), `~/.ssh`, `~/.gnupg`, `~/.config`, podman's storage, parents of the project, and read-write mounts of
-dotfiles or `$PATH` directories.
+dotfiles or `$PATH` directories. On macOS it also refuses `~/Library`, `~/.config/container`, `$TMPDIR` and `/Volumes`
+itself (Keychains, cookies, Apple container's volume images).
 
 `~/.config/agent-sandbox/home/`, if it exists, is copied into each new home volume (agent settings, a
 `.claude.json` with onboarding done, a `.gitconfig`). `~/.config/agent-sandbox/base/<distro>/Containerfile`
@@ -223,9 +323,16 @@ names their project IDs and keeps them, and `--all-projects` removes them.
 
 agent-sandbox narrows what an agent can do; it does not make running one risk-free.
 
-- Kernel and podman escapes are out of scope. The layers are rootless podman, user namespaces, seccomp and SELinux.
+- Kernel and podman escapes are out of scope. The layers are rootless podman, user namespaces, seccomp and SELinux on
+  Linux; Apple `container`'s per-sandbox VM, podman's seccomp profile and the `_session` no-new-privileges shim on
+  macOS (there is no user namespace there).
+- macOS read-write single-file `mounts`: the file's whole folder is shared with the sandbox's VM (not with its
+  sessions) while it runs; only folders that could be mounted read-write themselves are accepted.
+- macOS with `allow_case_insensitive_fs = true`: on a case-insensitive volume, a protected file can be modified through
+  a differently cased name. This is detected after the session, not prevented.
 - The agent can read the tokens in `secrets.env`. In `open` and `restricted` mode it can send them anywhere. They are
-  shared by all projects, so a leaked token is a leak for all of them.
+  shared by all projects, so a leaked token is a leak for all of them. On macOS the values are passed in the exec
+  process environment, which a process running as your user could read; the agent can still read the tokens.
 - `allowlist` reduces exfiltration but does not stop it: the agent can send data through an allowed API, for example
   with an attacker's API key.
 - `open` mode can reach the host through `host.containers.internal`, and the LAN.

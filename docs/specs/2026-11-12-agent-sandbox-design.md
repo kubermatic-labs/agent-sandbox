@@ -21,10 +21,12 @@ the project. Outside the project it should be able to do as little as possible:
 - no state shared between the sandboxes of different projects, so an agent in project A cannot plant anything that
   runs in project B's sandbox.
 
-Non-goals: protecting against kernel or podman escapes (rootless podman, user namespaces, seccomp and SELinux are the
-layers we rely on), multi-user setups, Docker support, macOS.
+Non-goals: protecting against kernel or runtime escapes (rootless podman, user namespaces, seccomp and SELinux on
+Linux; Apple container's per-sandbox VM and the `_session` shim on macOS), multi-user setups, Docker support, Windows,
+Intel Macs, and podman/Podman Desktop on macOS.
 
-Primary target host: Fedora, rootless podman 6.x, SELinux enforcing, ext4/btrfs.
+Primary target host: Fedora, rootless podman 6.x, SELinux enforcing, ext4/btrfs. Secondary: macOS 26+ on Apple silicon,
+Apple `container` 1.7+ (section 12).
 
 ## 2. CLI and project identity
 
@@ -52,7 +54,7 @@ Primary target host: Fedora, rootless podman 6.x, SELinux enforcing, ext4/btrfs.
   | `agent-sandbox.project-id` | project ID                                              | containers, volumes, project images |
   | `agent-sandbox.name`       | sandbox name                                            | containers                          |
   | `agent-sandbox.git-mode`   | `ro` or `worktree`                                      | containers                          |
-  | `agent-sandbox.image-id`   | podman image ID the container was started from          | containers                          |
+  | `agent-sandbox.image-id`   | runtime image ID the container was started from          | containers                          |
   | `agent-sandbox.binary`     | sha256 of the agent-sandbox binary that started it      | containers                          |
   | `agent-sandbox.config`     | hash of the policy the container enforces (section 2.4) | containers                          |
   | `agent-sandbox.kind`       | `base` or `project` (section 3.3)                       | images                              |
@@ -125,7 +127,9 @@ agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all
    - running with a different git mode, or a different (or no) `agent-sandbox.config` label (section 2.1): refuse and
      ask for `podman stop <container>`. The label is a sha256 of the `podman run` argv without the labels and the
      image, so it covers the network mode, `allow_cidrs`, `allow_domains`, `idle_timeout`, mounts and deny-list
-     overlays, resources and the secrets env file. A sandbox started under an older policy would not enforce the current one;
+     overlays and resources. On Linux the run argv also carries the secrets env file path; on macOS secrets are
+     delivered per exec and are deliberately not part of the hash. A sandbox started under an older policy would not
+     enforce the current one;
      with `--replace`, stop and remove it instead and continue as if absent (its other sessions end);
    - running with the same image ID and binary hash: use it;
    - running with a different image ID or binary hash: warn
@@ -230,7 +234,8 @@ Validation:
   - it is `/` or `$HOME` itself;
   - it is under `/etc`, `/usr`, `/boot`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `$XDG_RUNTIME_DIR` (the podman
     socket there is a full host escape, and `ro` does not stop `connect()` on a socket), `~/.ssh`, `~/.gnupg`,
-    `~/.config`, `~/.local/share/containers` or the agent-sandbox data dir `~/.local/share/agent-sandbox`;
+    `~/.config`, `~/.local/share/containers` or the agent-sandbox data dir `~/.local/share/agent-sandbox`; on macOS
+    also `~/Library`, `~/.config/container`, `$TMPDIR`, and `/Volumes` itself (section 12);
   - it is an **ancestor** of the project root or of the data dir (mounting `~/src` read-write would bypass the `.git`
     and deny-list overlays), or lies **inside** the project root (mounting `<root>/.git` separately would do the
     same);
@@ -243,6 +248,7 @@ Validation:
   could hold a stale `/run/asb/ready` and let a session start before the network rules are applied.
 - `env` must not set reserved keys: `HOME`, `PATH`, `USER`, `GIT_CONFIG_*`, `HTTP_PROXY`, `HTTPS_PROXY`,
   `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, or any env var a cache preset sets.
+- `allow_case_insensitive_fs` is global only; setting it in a project config is an error (macOS, section 12).
 
 ### 3.2 Secrets
 
@@ -251,6 +257,11 @@ Validation:
 projects: it holds `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`, plus the
 equivalent tokens for codex and opencode. Project config cannot reference other env files. The agent can read these
 tokens (section 11).
+
+On Linux the file goes to `podman run`, so PID 1 inherits it and editing it needs a restart. On macOS the values are
+read once per session start and placed only in the `container exec` child process environment; the argv carries the
+key names with `--env NAME`. PID 1 and the allowlist proxy receive none and no secrets file is created. Editing the
+file takes effect on the next session without restarting. Creating or deleting it likewise affects the next session.
 
 ### 3.3 Images
 
@@ -361,6 +372,8 @@ between projects: a shared home would let an agent in project A plant `~/.claude
 
 ### 4.1 `podman run`
 
+(The macOS engine's `container run` is in section 12.3; the mount plan, labels and policy hash are shared.)
+
 ```
 podman run -d
   --name asb-<project-id>-<name> --label ...
@@ -421,6 +434,10 @@ podman run -d
    - if the proxy exits, exit non-zero (fail closed rather than run without a proxy);
    - SIGTERM: exit promptly (used by `stop`).
 
+3a. On macOS only (Apple container cannot mount single files), apply the guest-side read-only overlays from
+   `--ro-bind=PATH` and `--ro-bind-from=SRC:DST` here, while PID 1 still has `CAP_SYS_ADMIN`, and verify each target
+   is `ro` in `/proc/self/mountinfo`.
+
 If any of steps 1 to 4 fails, exit non-zero before writing `ready`. **Never run unfiltered.**
 
 The wrapper waits for ready by polling `podman exec <c> test -s /run/asb/ready` (non-empty, not just present) for up
@@ -440,13 +457,21 @@ podman exec [-it] --user <uid>:<gid> --workdir <mapped cwd>
 bare marker, the zellij socket is not mounted.
 
 Exec'd processes run as the host UID with no capabilities. `no-new-privileges` blocks setuid binaries and `sudo`.
+
+On macOS, where the runtime has no `no-new-privileges` option and no user namespace, every session is started as
+`agent-sandbox _session -- CMD`: it sets `PR_SET_NO_NEW_PRIVS`, checks `/proc/self/status` (uid != 0, CapPrm/CapEff/
+CapAmb == 0, NoNewPrivs == 1) and only then execs CMD, exiting 126 on any mismatch. The ready poll and `_sessions` are
+short wrapper commands and skip the shim.
 Wrapper-set env (proxy, `GIT_CONFIG_*`, cache vars) is passed after config `env`, and config `env` cannot set those
 keys anyway (section 3.1).
 
 ### 4.4 Network modes
 
-All modes use `--network pasta`. Restriction is enforced by nftables in the container's own network namespace, in the
-`output` hook (IPv4 and IPv6).
+All modes use `--network pasta` on Linux. On macOS each sandbox has its own Apple `container` network, so sandboxes
+cannot reach each other in any mode, as with pasta (section 12.5); restriction is still enforced by nftables in the
+guest, in the `output` hook. The only difference is DNS: the `vmnet` profile accepts udp/tcp 53 to the network's
+gateway (passed by the host) and nothing else on it, and requires the gateway in `/etc/resolv.conf` (fail closed). The
+private-range, on-link and host-address rejects are the same.
 
 - **open:** no rules. The host is reachable through `host.containers.internal` (section 11).
 - **restricted (default):** the *private set* is 0.0.0.0/8, 127.0.0.0/8 (except via `lo`), 10.0.0.0/8,
@@ -682,7 +707,10 @@ internal/project     # root discovery, IDs, cwd mapping
 internal/config      # TOML load/merge/validate, defaults (incl. allow_domains)
 internal/trust       # hash, snapshot, diff, prompt
 internal/image       # base (go:embed Containerfile per base) + project build, hashing, pruning
-internal/podman      # thin CLI wrapper, --format json; no podman Go bindings
+internal/engine      # Engine interface, shared types, CLI runner
+internal/podman      # podman implementation: thin CLI wrapper, --format json
+internal/applecontainer # Apple container implementation, run lowering, goldens
+internal/selfbin     # stages the guest binary (Linux: the running binary; macOS: embedded linux/arm64)
 internal/labels      # the podman labels on containers, volumes and images (section 2.1)
 internal/prune       # prune plan from a listing (pure)
 internal/mounts      # mount plan per git mode and deny-list (security-critical, pure functions)
@@ -716,8 +744,13 @@ internal/hostgit     # hardened host git runner, .git/config parser (hooksPath, 
 - prune plans: scopes, running containers, volumes held by containers, images in use, base images only with
   `--base`, foreign images, unknown roots, worktrees kept; replanning after confirmation.
 
-**Integration tests** (`//go:build integration`, real rootless podman, run with `go test -tags integration ./test/...`):
-each escape attempt must fail.
+**Integration tests** (`//go:build integration`, real runtime, run with `go test -tags integration ./test/...`):
+each escape attempt must fail. The podman suite is `integration && linux`; the Apple container suite
+(`test/apple_test.go`) is `integration && darwin` and covers: first session and NoNewPrivs; su/mount/kill 1/nft flush
+denied; the case gate, a case-sensitive APFS disk image and the opt-in findings; restricted/allowlist/open against the
+Mac's LAN, another sandbox and DNS; idle timeout, parallel invocations, sessions, stop, prune; worktree commits and
+protected refs; read-only file mounts; caches, home seed and a project Containerfile. Linux behaviour is additionally
+covered by the unchanged goldens and unit tests when no Linux box is available.
 
 - `curl` to the host LAN IP, `host.containers.internal`, the pasta gateway, and a LAN resolver on port 53
   (restricted mode); DNS through pasta's resolver still works;
@@ -770,3 +803,162 @@ The README states these plainly:
 - Within one project, all named sandboxes share the home and cache volumes, so state planted by one session persists
   into later sessions of the same project.
 - A session can leave a background process running, which keeps the container from going idle; `stop` ends it.
+- macOS with `allow_case_insensitive_fs = true`: a protected file on a case-insensitive volume can be modified through a
+  differently cased name; agent-sandbox detects this after the session, it does not prevent it.
+
+## 12. Apple container engine (macOS)
+
+Added 2026-11-24. Everything Linux-only in this document still applies to the podman engine; this section records what
+changes on macOS, the facts it was built on, and the deliberate deviations.
+
+### 12.1 Engine choice
+
+macOS 26+ on Apple silicon drives Apple's `container` CLI (one lightweight VM per container). There is no
+podman/Podman-Desktop path: podman machine is one shared VM that mounts all of `/Users`, so per-project isolation would
+be weaker. The engine is chosen by `runtime.GOOS`; `internal/engine.Engine` is the seam, with `internal/podman` and
+`internal/applecontainer` as the only implementations. The podman argv and goldens are unchanged.
+
+Checked at startup (`engine.Check`): macOS >= 26, arm64, `container system version` >= 1.7.0 (verified against 1.7.1),
+and `container system status` == running. agent-sandbox never starts the service; it prints `container system start`.
+
+### 12.2 Verified facts (macOS 26.7.3, container CLI 1.7.1)
+
+| Area | Fact | Consequence |
+|---|---|---|
+| Isolation | One VM per container; no user namespace, no seccomp, no no-new-privileges by default. In a plain container an unprivileged process can open `AF_VSOCK` sockets and call `personality(1)`. | `_init` and `_session` install podman's default seccomp profile; sessions go through `_session`; caps are dropped at the `_init` drop. |
+| Caps | `--cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-add SYS_ADMIN [--cap-add DAC_OVERRIDE]` works; exec as uid 1000 gives CapEff=0 but the bounding set keeps added caps. | Without NNP a setuid-root binary could regain caps; `_session` sets NNP and verifies. |
+| Namespaces | `container exec` joins PID 1's mount and pid namespaces; the container uses the VM's root net namespace. | `_init`'s binds and nftables rules apply to every session. |
+| Bind mounts | Directories only; single files fail (`is not a directory`). `--mount type=bind,...,readonly` is enforced. | File-level read-only overlays are guest binds; a read-write file is bound from its shared, then detached, parent directory. |
+| Ownership | virtiofs shows every shared file and directory as owned by the uid:gid of the process looking at it (root sees 0:0, uid 502 sees 502:20), except the mount's root, which is always 0:0 755; any guest uid can read and write what is shared, and writes land on the host owned by the Mac user. Named volumes are ext4. | Guest permission checks are not the boundary: what is mounted, and read-only binds, are; sessions run as the host uid, so ownership matches on both sides; worktree git needs `safe.directory=*`. |
+| In-guest binds | With SYS_ADMIN, `mount --bind F F && mount -o remount,bind,ro F` makes files read-only (EROFS). | `_init --ro-bind` / `--ro-bind-from`. |
+| Case bypass | On default APFS, writing `.ENVRC` modifies the read-only-protected `.envrc` from the host or the guest; directories are safe. | The case gate and the opt-in (12.6). |
+| Network | vmnet `default` = 192.168.64.0/24, gateway/DNS 192.168.64.1; containers on one network reach each other. `network create` gives a /24 from 192.168.64.0/18 with its own bridge, gateway and DNS forwarder (`x.y.z.1`); separate networks cannot reach each other, even from a root guest that readdresses itself. | One network per sandbox; the `vmnet` nftables profile with that network's gateway. |
+| CLI | No `--hostname`, `--pids-limit`, `--security-opt`, `--userns`, `top`, or list `--filter`; the name is the default hostname. | `_init --hostname`; `nproc`; `_sessions`; client-side label filtering. |
+| Builder | `container build` runs BuildKit in a separate builder VM (default 2 CPU / 2 GB). | The Fedora 45 base (node + agents) builds in ~150 s; no `-m` needed. |
+| Exit codes | `container exec` propagates exit codes; `container list`/`inspect` do not report a stopped container's exit code; `container logs` returns PID 1's output. | `_init` ends its log with `agent-sandbox _init: exit status N`; listing reads it for stopped containers, and without it (a killed `_init`) the code is unknown and the logs are printed (section 2.4 step 6). |
+
+### 12.3 Run lowering
+
+`applecontainer.Lower` is pure (`Stat` injected) and turns the same `mounts.Plan` into:
+
+- directories: `--mount type=bind,source=X,target=X[,readonly]`; volumes: `-v name:dst` (no `:z`);
+- read-only files inside a host bind (project, worktree, main `.git`): guest `--ro-bind=PATH`;
+- read-only files outside every host bind (a `mounts` entry such as `~/.kube/kind.yaml`): copied to
+  `<data>/staged/<container>/<n>/` and mounted read-only at `/run/asb-files/<n>`, then
+  `_init --ro-bind-from=/run/asb-files/<n>/<file>:<dst>`; the staging dir is cleared before each start;
+- read-write files: the file's real parent directory is mounted read-write at `/run/asb-shares/<n>` (once per
+  directory), then `_init --bind-from=/run/asb-shares/<n>/<file>:<dst> --detach=/run/asb-shares/<n>` binds the file and
+  unmounts the share before the ready file, refusing to start if it is still mounted. Sessions see the file, not its
+  siblings; the VM keeps the share for the sandbox's lifetime, so config validation (`checkShare`) accepts the file
+  only if its folder passes as a read-write directory mount and contains neither `$HOME` nor any protected path
+  (`~/todo.txt` is refused). A hard-linked staging copy does not work: Apple finds
+  shared files by file ID, and macOS resolves a hard-linked file's ID to the name the host used last, so host access by
+  the real path makes the guest's opens fail with `EACCES`;
+- the staged binary's directory at `/opt/agent-sandbox/bin`, run as `/opt/agent-sandbox/bin/agent-sandbox`.
+
+Run flags: `run -d --name asb-<id>-<name> <labels> --cap-drop ALL --cap-add NET_ADMIN --cap-add SETUID --cap-add
+SETGID --cap-add SYS_ADMIN --cap-add DAC_OVERRIDE --memory M --cpus C --ulimit nproc=P --network asb-<id>-<name>
+<mounts> <image> /opt/agent-sandbox/bin/agent-sandbox _init --network=… --net-profile=vmnet --hostname=asb-<dir>
+--vmnet-gateway=<gw> … [--ro-bind…] [--bind-from… --detach…]`. No secrets are passed to `container run`. File
+mounts are staged only when a container is about to start (`Sandbox.Stage`), after a previous one and its staged
+files are removed.
+
+`DAC_OVERRIDE` is kept only until the drop: `_init` must create the parent of a read-only file mount in the
+session-owned home volume (for example `~/.kube`) as root, and root without it is subject to the volume's permissions.
+It does not survive into sessions.
+
+Sessions: `container exec -i [-t] --uid U --gid G --workdir W [--env NAME]... <env> <c> /opt/agent-sandbox/bin/agent-sandbox _session --
+CMD`. The secret values are in the exec CLI process environment only; the argv carries their names. A retry reuses
+the same in-memory values; no file is created. `HOME` is passed explicitly (Apple exec has no passwd entry for the host uid); in worktree mode
+`safe.directory=*` is added because the root of a virtiofs mount appears root-owned (0:0). The home volume is initialized by a one-shot
+container running as root with `CAP_CHOWN`: the marker is written before `chown -R U:G /v`, because a fresh volume is
+root-owned and the session uid cannot write it. (The plan's `--uid U` one-shot cannot work; verified.)
+
+The policy hash (`ConfigHash`) is the sha256 of the lowered argv without labels, image and `--host-addr`, so it
+covers network, mounts, resources and the `_init` flags. Secrets are not part of the run argv or the hash, so
+editing them does not make a running sandbox stale. Labels are the same constants as podman.
+
+### 12.4 `_init` and the session shim
+
+`_init` is unchanged for Linux. On macOS (`--net-profile=vmnet`) it first sets the hostname (which the profile refuses
+without `CAP_SYS_ADMIN`) and installs podman's default seccomp profile, so the rest of setup, the allowlist proxy and
+every child run under it, as under podman. It then applies `--bind-from` and `--detach` (verifying the shares are gone)
+and `--ro-bind`/`--ro-bind-from` after nftables and before the privilege drop, and verifies every read-only target has
+`ro` in `/proc/self/mountinfo`; any failure exits before `/run/asb/ready`. Its last log line is `agent-sandbox _init:
+exit status N`. `_session` is the no-new-privileges replacement (section 4.3): on the thread that execs it sets
+`no_new_privs`, installs the same filter with `SECCOMP_FILTER_FLAG_TSYNC`, and requires `Seccomp: 2` in
+`/proc/self/status`.
+
+The filter (`internal/seccomp`) compiles the embedded profile (containers/container-libs
+`common/pkg/seccomp/seccomp.json` at `common/v0.70.0`, as podman 6.2.1 uses) for arm64. Includes and excludes are
+evaluated for `SandboxCaps`, podman's `--cap-add` set; where rules overlap the more restrictive wins, as in libseccomp
+(errno rules before allow rules); a foreign architecture is killed and unknown syscalls get `ENOSYS`. Syscall numbers
+are generated from `golang.org/x/sys`. `_sessions` prints
+`initd.CountSessions("/proc", …)` minus its own pid and the allowlist proxy (by uid); Apple has no `top`, so `status`
+uses it.
+
+### 12.5 Network (vmnet profile)
+
+`NetInputs.Profile` is `pasta` (Linux) or `vmnet`. For `vmnet`, `dnsForwarders` accepts only `NetInputs.Gateway`
+(`--vmnet-gateway`, from `container network inspect`) and fails closed if it is missing, not IPv4 or absent from
+`/etc/resolv.conf`. Rule order is unchanged: lo, NDP, DNS (to the gateway only), allow_cidrs,
+the private set, on-link prefixes and host addresses, then accept. Goldens: `restricted-vmnet`, `allowlist-vmnet`
+(gateway 192.168.64.1) and `restricted-vmnet-own-network`.
+
+Each sandbox's network is named after its container and carries `labels.Network`. `run` ensures it before lowering
+(creating it if missing, tolerating a parallel create) and passes its gateway to `_init`; a replaced container reuses
+it, so the gateway and config hash stay the same. `stop` removes it after the container; `prune` removes it with its
+container, or when its container is gone (`prune.Network`, after containers). Networks without `--subnet` take /24s from
+vmnet's 192.168.64.0/18 pool (64, `default` included); creating one beyond that makes Apple's network helper hang, so
+`EnsureNetwork` refuses at 64 and every `container network` call has a 15 s timeout whose error names the `launchctl
+bootout` fix. `container network prune` (global) is never used.
+Measured: macOS vmnet accepts a TCP connection to the gateway's non-DNS ports and closes it before the host listener sees
+it, so that case does not distinguish `open` from `restricted`; LAN addresses and other containers do.
+
+### 12.6 Case-insensitive volumes
+
+Default APFS is case-insensitive; the dentry of `.envrc` is the same for `.ENVRC`, so neither a host nor a guest
+read-only bind stops the write (also reproducible under podman machine). agent-sandbox refuses to start when the
+project, worktree, main `.git` or a read-write `mounts` source is on such a volume, unless the global-only
+`allow_case_insensitive_fs = true` is set. With the opt-in, the first run records a persisted baseline
+(`state/<project>/case-baseline`) of sha256+mode for every existing regular file in the resolved deny-list;
+`scan.Compare` reports changes against it, and `scan` matches deny-list components with `EqualFold` so a planted
+`.ENVRC` is reported. A clean session replaces the baseline. If a run reported a protected-file change, the baseline
+records that; deleting the findings file after reviewing is the user's acceptance, and the next startup snapshots the
+current files as the new baseline. A change made after a clean session (by a background process, another session or
+the host) is still reported. `fspath.CaseSensitive` uses `pathconf(_PC_CASE_SENSITIVE)` (no cgo; the constant is 11) and
+falls back to a read-only case-swapped name probe. The README documents `diskutil apfs addVolume … "Case-sensitive
+APFS" Code` and the residual risk.
+
+### 12.7 Spike results
+
+1. Nested mounts: a home volume at `/Users/<u>` plus a project bind below it work in either flag order; no depth sorting.
+   Reusing the same volume immediately after stopping a container once produced a transient VZ "storage device
+   attachment is invalid"; a retry worked.
+2. Images: `image inspect`/`image list --format json` expose a stable manifest-list digest as `id` and keep build labels.
+   Tagging creates one list entry per tag with the same id. One builder wedged (`reset healthcheck failure`); `container
+   builder delete` fixed it.
+3. `--ulimit nproc=N` caps processes per uid and is inherited by `container exec`; it is a faithful stand-in.
+4. The upstream Fedora 45 Containerfile (node + agents) builds in ~150 s with the default 2 GB builder; no `-m`.
+5. `container run -d` returns (~0.8 s) before PID 1 runs; the ready file appeared ~1.9 s after start, so the 10 s ready
+   poll is ample.
+6. `unix.Pathconf(path, 11)` works without cgo: 0 on default APFS, 1 on a case-sensitive APFS image.
+7. Per-sandbox networks: two `network create` networks and `default` cannot reach each other (IPv4, IPv6, ICMP, TCP,
+   UDP), also from a root guest with `NET_ADMIN` that readdresses itself or changes its MAC; each reaches the internet,
+   its own DNS forwarder and the Mac. Create takes ~0.2 s; a stopped container still pins its network.
+8. Read-write file mounts: a hard link in a staged directory carries writes until the host looks the file up by its
+   real path; then the guest's opens fail with `EACCES` until the staged name is looked up again. Sharing the parent
+   directory, binding the file and detaching the share (`umount -l`) keeps edits flowing both ways and hides the
+   siblings from the guest.
+
+### 12.8 Testing
+
+Unit tests cover the lowering goldens (`run-ro`, `run-worktree`, `exec-tty`), the vmnet rulesets, `_session` status
+checking, the seccomp filter's decisions (run in a small BPF interpreter), network create/remove/prune planning, the
+exit marker, `_sessions`, selfbin byte staging, staged copies, the case gate, the persisted case baseline and the scan
+changes. The darwin integration suite is listed in section 9. The Linux goldens are frozen; new behaviour has new
+goldens.
+
+For this macOS change the Linux integration suite was not re-run on a podman host. Linux behaviour is covered by the
+byte-identical goldens, the Linux unit tests (run in a `golang:1.27` container on Linux/arm64), and `GOOS=linux`
+compile/vet; run `make integration` on a Linux host to repeat the escape tests there.

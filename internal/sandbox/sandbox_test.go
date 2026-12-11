@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/flock"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
@@ -109,7 +112,7 @@ func newSandbox(t *testing.T, w *world) (*Sandbox, *podmantest.Fake, *bytes.Buff
 	f := &podmantest.Fake{Handler: w.handle}
 	log := &bytes.Buffer{}
 	return &Sandbox{
-		Podman:       podman.Client{R: f},
+		Engine:       podman.Client{R: f},
 		Log:          log,
 		Container:    "asb-x-default",
 		Lookup:       labels.Lookup("x", "default"),
@@ -174,6 +177,64 @@ func TestExecReplacesExitedContainerAndPrintsLogs(t *testing.T) {
 	}
 	if len(f.CallsWith("rm", "--force", "--time", "0", "--ignore", "c1")) != 1 || len(f.CallsWith("run", "-d")) != 1 {
 		t.Errorf("exited container not replaced: %q", f.Calls())
+	}
+}
+
+// An engine that cannot tell the exit code (Apple container, when _init was
+// killed before reporting it) gets the logs too, not silence.
+func TestExecUnknownExitPrintsLogs(t *testing.T) {
+	w := &world{state: "exited", exitCode: engine.ExitUnknown}
+	s, _, log := newSandbox(t, w)
+	if _, err := s.Exec(context.Background(), execArgv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "stopped without reporting an exit code") || !strings.Contains(log.String(), "nftables") {
+		t.Errorf("logs of the stopped container not printed: %q", log.String())
+	}
+}
+
+// Staging (Apple's file mounts) happens for the container about to start:
+// after the previous one and its staged files are removed, and not at all
+// for a running container, whose mounts must not change under it.
+func TestStageRunsJustBeforeTheNewContainer(t *testing.T) {
+	for _, state := range []string{"", "exited", "running"} {
+		s, f, _ := newSandbox(t, &world{state: state})
+		staged := -1 // number of engine calls made when Stage ran
+		s.Stage = func() error {
+			staged = len(f.Calls())
+			return nil
+		}
+		if _, err := s.Exec(context.Background(), execArgv); err != nil {
+			t.Fatal(err)
+		}
+		if state == "running" {
+			if staged != -1 {
+				t.Error("staged for a running container")
+			}
+			continue
+		}
+		if staged == -1 {
+			t.Fatalf("state %q: not staged", state)
+		}
+		for i, c := range f.Calls() {
+			switch {
+			case c[0] == "rm" && i >= staged:
+				t.Errorf("state %q: removed the old container after staging", state)
+			case c[0] == "run" && c[1] == "-d" && i < staged:
+				t.Errorf("state %q: started the container before staging", state)
+			}
+		}
+	}
+}
+
+func TestStageFailureStopsTheStart(t *testing.T) {
+	s, f, _ := newSandbox(t, &world{})
+	s.Stage = func() error { return errors.New("other volume") }
+	if _, err := s.Exec(context.Background(), execArgv); err == nil || !strings.Contains(err.Error(), "other volume") {
+		t.Errorf("Exec = %v", err)
+	}
+	if n := len(f.CallsWith("run", "-d")); n != 0 {
+		t.Error("started a container after staging failed")
 	}
 }
 
@@ -465,5 +526,17 @@ func TestReplaceMismatch(t *testing.T) {
 		if len(sessionExecs(f)) != 1 {
 			t.Errorf("%s: sessions = %q", name, sessionExecs(f))
 		}
+	}
+}
+
+func TestRemoveStaged(t *testing.T) {
+	s := &Sandbox{DataDir: t.TempDir(), Container: "asb-p-default", Log: io.Discard}
+	dir := engine.StagedDir(s.DataDir, s.Container)
+	if err := os.MkdirAll(filepath.Join(dir, "0"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.removeStaged()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("staged dir survived")
 	}
 }

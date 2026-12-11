@@ -11,20 +11,20 @@ import (
 	"slices"
 	"time"
 
+	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/flock"
-	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
-	"k8c.io/agent-sandbox/internal/podman"
 )
 
 // Sandbox is one named sandbox of one project, fully resolved.
 type Sandbox struct {
-	Podman podman.Client
-	Stdio  podman.Stdio // the session's stdio
+	Engine engine.Engine
+	Stdio  engine.Stdio // the session's stdio
 	Log    io.Writer    // wrapper messages and logs of failed containers
 
 	Container string            // container name
+	DataDir   string            // holds staged read-only file copies (Apple)
 	Lookup    map[string]string // labels identifying this sandbox
 	RunArgv   []string          // podman run argv (RunArgs)
 	LockDir   string            // holds <container>.lock
@@ -60,6 +60,17 @@ type Sandbox struct {
 	// and starts a new one. Sessions still in the old one are killed.
 	Replace bool
 
+	// SessionEnv are secret K=V values for the exec CLI process environment
+	// (Apple). They are read once per session start and reused on a retry;
+	// only their names enter argv. Podman leaves this empty.
+	SessionEnv []string
+
+	// Stage, if set, prepares host files a new container mounts (Apple's
+	// staged file mounts). It runs only when a container is about to start,
+	// after any previous one and its staged files are gone, so a running
+	// container's mounts never change under it.
+	Stage func() error
+
 	ensured bool // Ensure ran; Exec does not repeat it
 }
 
@@ -84,11 +95,18 @@ func (s *Sandbox) Exec(ctx context.Context, execArgv []string) (int, error) {
 			return 1, err
 		}
 	}
-	code, err := s.Podman.R.Stream(ctx, s.Stdio, execArgv...)
+	execOnce := func() (int, error) {
+		stdio := s.Stdio
+		if len(s.SessionEnv) > 0 {
+			stdio.Env = s.SessionEnv
+		}
+		return s.Engine.Exec(ctx, stdio, engine.ExecSpec{Args: execArgv})
+	}
+	code, err := execOnce()
 	if err != nil || code != 125 {
 		return code, err
 	}
-	// 125 is podman's own failure code. Retry only if the container is gone.
+	// 125 is the engine's own failure code. Retry only if the container is gone.
 	running, err := s.running(ctx)
 	if err != nil || running {
 		return code, nil
@@ -97,7 +115,7 @@ func (s *Sandbox) Exec(ctx context.Context, execArgv []string) (int, error) {
 	if err := s.ensureLocked(ctx); err != nil {
 		return 1, err
 	}
-	return s.Podman.R.Stream(ctx, s.Stdio, execArgv...)
+	return execOnce()
 }
 
 func (s *Sandbox) ensureLocked(ctx context.Context) error {
@@ -118,7 +136,7 @@ func (s *Sandbox) ensureLocked(ctx context.Context) error {
 
 // ensure makes sure the container is running. Must hold the lock.
 func (s *Sandbox) ensure(ctx context.Context) error {
-	cs, err := s.Podman.ListContainers(ctx, s.Lookup)
+	cs, err := s.Engine.ListContainers(ctx, s.Lookup)
 	if err != nil {
 		return err
 	}
@@ -133,18 +151,18 @@ func (s *Sandbox) ensure(ctx context.Context) error {
 				return fmt.Errorf("sandbox %s is running in git mode %q, not %q; use another -n NAME for --git %s", s.Container, mode, s.GitMode, s.GitMode)
 			}
 			if !s.Replace {
-				return fmt.Errorf("the running sandbox uses git mode %q but the config now says %q; 'podman stop %s' first, or use --replace", mode, s.GitMode, s.Container)
+				return fmt.Errorf("the running sandbox uses git mode %q but the config now says %q; run 'agent-sandbox stop -n %s' first, or use --replace", mode, s.GitMode, c.Labels[labels.Name])
 			}
 			reason = "it uses another git mode"
 		case s.ConfigHash != "" && c.Labels[labels.Config] != s.ConfigHash:
 			if !s.Replace {
-				return fmt.Errorf("the running sandbox was started with a different configuration (network, mounts, readonly, resources, ...) and would not enforce the current one; 'podman stop %s' first, or use --replace", s.Container)
+				return fmt.Errorf("the running sandbox was started with a different configuration (network, mounts, readonly, resources, ...) and would not enforce the current one; run 'agent-sandbox stop -n %s' first, or use --replace", c.Labels[labels.Name])
 			}
 			reason = "it was started with a different configuration"
 		case s.stale(c):
 			if !s.Replace {
 				// Used anyway: an older image or binary enforces the same policy.
-				fmt.Fprintf(s.Log, "agent-sandbox: the sandbox runs an older image or agent-sandbox binary; 'podman stop %s' or --replace to pick up the new one\n", s.Container)
+				fmt.Fprintf(s.Log, "agent-sandbox: the sandbox runs an older image or agent-sandbox binary; 'agent-sandbox stop -n %s' or --replace to pick up the new one\n", c.Labels[labels.Name])
 				return nil
 			}
 			reason = "it runs an older image or agent-sandbox binary"
@@ -152,30 +170,42 @@ func (s *Sandbox) ensure(ctx context.Context) error {
 			return nil
 		}
 		fmt.Fprintf(s.Log, "agent-sandbox: replacing the running sandbox (%s); its sessions end\n", reason)
-		if err := s.Podman.Stop(ctx, c.ID, 10); err != nil {
+		if err := s.Engine.Stop(ctx, c.ID, 10); err != nil {
 			return fmt.Errorf("stopping the old sandbox: %w", err)
 		}
-		if err := s.Podman.Remove(ctx, c.ID); err != nil {
+		if err := s.Engine.Remove(ctx, c.ID); err != nil {
 			return fmt.Errorf("removing the old sandbox: %w", err)
 		}
+		s.removeStaged()
 		cs = slices.Delete(cs, i, i+1)
 		break
 	}
 	for _, c := range cs {
-		if c.ExitCode != 0 {
+		if c.ExitCode == engine.ExitUnknown {
+			fmt.Fprintf(s.Log, "agent-sandbox: the previous sandbox stopped without reporting an exit code; its logs:\n")
+		} else if c.ExitCode != 0 {
 			fmt.Fprintf(s.Log, "agent-sandbox: the previous sandbox exited with code %d; its logs:\n", c.ExitCode)
-			if err := s.Podman.Logs(ctx, c.ID, s.Log); err != nil {
+		}
+		if c.ExitCode != 0 {
+			if err := s.Engine.Logs(ctx, c.ID, s.Log); err != nil {
 				fmt.Fprintf(s.Log, "agent-sandbox: reading logs: %v\n", err)
 			}
 		}
-		if err := s.Podman.Remove(ctx, c.ID); err != nil {
+		if err := s.Engine.Remove(ctx, c.ID); err != nil {
 			return err
 		}
+		s.removeStaged()
 	}
 	if err := s.ensureVolumes(ctx); err != nil {
 		return err
 	}
-	if _, err := s.Podman.R.Output(ctx, s.RunArgv...); err != nil {
+	if s.Stage != nil {
+		if err := s.Stage(); err != nil {
+			s.removeStaged()
+			return err
+		}
+	}
+	if err := s.Engine.Run(ctx, engine.RunSpec{Args: s.RunArgv}); err != nil {
 		return fmt.Errorf("starting the sandbox: %w", err)
 	}
 	return s.waitReady(ctx)
@@ -196,15 +226,14 @@ func (s *Sandbox) waitReady(ctx context.Context) error {
 	for {
 		// Non-empty, not just present: _init creates it empty at the start of
 		// setup and writes it after the privilege drop.
-		_, err := s.Podman.R.Output(ctx, "exec", s.Container, "test", "-s", initd.ReadyFile)
-		if err == nil {
-			return nil
-		}
-		var ee *podman.ExitError
-		if !errors.As(err, &ee) {
+		code, err := s.Engine.Exec(ctx, engine.Stdio{}, engine.ExecSpec{Args: s.Engine.ReadyArgs(s.Container)})
+		if err != nil {
 			return err
 		}
-		if ee.Code != 1 { // not just "no file yet": is the container still there?
+		if code == 0 {
+			return nil
+		}
+		if code != 1 { // not just "no file yet": is the container still there?
 			running, err := s.running(ctx)
 			if err != nil {
 				return err
@@ -226,24 +255,37 @@ func (s *Sandbox) waitReady(ctx context.Context) error {
 
 func (s *Sandbox) failStart(ctx context.Context, msg string) error {
 	fmt.Fprintf(s.Log, "agent-sandbox: %s; its logs:\n", msg)
-	if err := s.Podman.Logs(ctx, s.Container, s.Log); err != nil {
+	if err := s.Engine.Logs(ctx, s.Container, s.Log); err != nil {
 		fmt.Fprintf(s.Log, "agent-sandbox: reading logs: %v\n", err)
 	}
-	if err := s.Podman.Remove(ctx, s.Container); err != nil {
+	if err := s.Engine.Remove(ctx, s.Container); err != nil {
 		fmt.Fprintf(s.Log, "agent-sandbox: removing the failed sandbox: %v\n", err)
 	}
+	s.removeStaged()
 	return errors.New(msg)
+}
+
+// removeStaged deletes this sandbox's staged read-only file copies after
+// its container is gone. They contain copies of config mounts (for example a
+// kubeconfig) and must not outlive the container.
+func (s *Sandbox) removeStaged() {
+	if s.DataDir == "" {
+		return
+	}
+	if err := engine.RemoveStaged(s.DataDir, s.Container); err != nil {
+		fmt.Fprintf(s.Log, "agent-sandbox: removing staged files: %v\n", err)
+	}
 }
 
 // stale reports whether the running sandbox was started from an older image
 // or binary.
-func (s *Sandbox) stale(c podman.Container) bool {
+func (s *Sandbox) stale(c engine.Container) bool {
 	return (s.ImageID != "" && c.Labels[labels.ImageID] != s.ImageID) ||
 		(s.BinaryHash != "" && c.Labels[labels.Binary] != s.BinaryHash)
 }
 
 func (s *Sandbox) running(ctx context.Context) (bool, error) {
-	cs, err := s.Podman.ListContainers(ctx, s.Lookup)
+	cs, err := s.Engine.ListContainers(ctx, s.Lookup)
 	if err != nil {
 		return false, err
 	}
@@ -259,18 +301,18 @@ func (s *Sandbox) running(ctx context.Context) (bool, error) {
 // A volume whose init fails is removed again, so it is retried next time.
 func (s *Sandbox) ensureVolumes(ctx context.Context) error {
 	for _, v := range s.Volumes {
-		ok, err := s.Podman.VolumeExists(ctx, v.Name)
+		ok, err := s.Engine.VolumeExists(ctx, v.Name)
 		if err != nil {
 			return err
 		}
 		if ok {
 			continue
 		}
-		if err := s.Podman.VolumeCreate(ctx, v.Name, s.VolumeLabels); err != nil {
+		if err := s.Engine.VolumeCreate(ctx, v.Name, s.VolumeLabels); err != nil {
 			return err
 		}
 		if err := s.initVolume(ctx, v); err != nil {
-			_ = s.Podman.VolumeRemove(ctx, v.Name)
+			_ = s.Engine.VolumeRemove(ctx, v.Name)
 			return fmt.Errorf("initializing volume %s: %w", v.Name, err)
 		}
 	}
@@ -287,8 +329,7 @@ func (s *Sandbox) initVolume(ctx context.Context, v mounts.Volume) error {
 		defer cleanup()
 		seed = dir
 	}
-	_, err := s.Podman.R.Output(ctx, VolumeInitArgs(v.Name, s.UID, s.GID, s.VolumeImage, seed)...)
-	return err
+	return s.Engine.InitVolume(ctx, v.Name, s.UID, s.GID, s.VolumeImage, seed)
 }
 
 // stageSeed copies the home seed into a private temp dir, which the init

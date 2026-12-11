@@ -7,11 +7,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 
 	"golang.org/x/term"
 
+	"k8c.io/agent-sandbox/internal/applecontainer"
 	"k8c.io/agent-sandbox/internal/config"
+	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/flock"
 	"k8c.io/agent-sandbox/internal/fspath"
 	"k8c.io/agent-sandbox/internal/hostgit"
@@ -19,7 +23,6 @@ import (
 	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
-	"k8c.io/agent-sandbox/internal/podman"
 	"k8c.io/agent-sandbox/internal/project"
 	"k8c.io/agent-sandbox/internal/sandbox"
 	"k8c.io/agent-sandbox/internal/scan"
@@ -78,6 +81,10 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		}
 		cfg.Git = o.Git
 	}
+	caseInsensitive, err := e.caseCheck(cfg, []string{proj.Root})
+	if err != nil {
+		return 1, err
+	}
 	statePath := scan.StatePath(p.DataDir, proj.ID)
 	if o.Strict || cfg.Strict {
 		recorded, err := scan.Load(statePath)
@@ -106,6 +113,11 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		wtCI, err := e.caseCheck(cfg, []string{wt.Path, wt.GitDir})
+		if err != nil {
+			return 1, err
+		}
+		caseInsensitive = caseInsensitive || wtCI
 		tree, gitDir = wt.Path, wt.GitDir
 		gitMount = &mounts.GitMount{GitDir: wt.GitDir, AdminDir: wt.AdminDir, ConfigWorktree: wt.ConfigWorktree}
 		gitEnv = sandbox.GitSessionEnv(o.Name, cfg.GitUserName, cfg.GitUserEmail)
@@ -117,6 +129,36 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 	denyPresent, err := mounts.ResolveDeny(tree, deny)
 	if err != nil {
 		return 1, err
+	}
+	// With the opt-in on a case-insensitive volume, compare the protected
+	// files against the baseline the user accepted, not against the start of
+	// this session: a background or concurrent session must not become the
+	// next baseline (D2). The first run after trust records the baseline.
+	// Deleting the findings file after a run that reported a change is the
+	// user's acceptance: the next startup snapshots the current state.
+	baselinePath := ""
+	var baseline *scan.Baseline
+	if caseInsensitive {
+		baselinePath = scan.BaselinePath(p.DataDir, proj.ID)
+		if baseline, err = scan.LoadBaseline(baselinePath); err != nil {
+			return 1, fmt.Errorf("reading protected-file baseline: %w", err)
+		}
+		findingsExist := false
+		if _, statErr := os.Stat(statePath); statErr == nil {
+			findingsExist = true
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return 1, fmt.Errorf("checking scan findings: %w", statErr)
+		}
+		if baseline == nil || scan.AcceptAfterReview(baseline, findingsExist) {
+			files, err := scan.Snapshot(tree, denyPresent)
+			if err != nil {
+				return 1, fmt.Errorf("recording protected files: %w", err)
+			}
+			baseline = &scan.Baseline{Files: files}
+			if err := scan.SaveBaseline(baselinePath, *baseline); err != nil {
+				return 1, fmt.Errorf("saving protected-file baseline: %w", err)
+			}
+		}
 	}
 	hasSecrets, err := config.CheckSecrets(p.SecretsFile())
 	if err != nil {
@@ -130,7 +172,7 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	binPath, binHash, err := selfbin.Stage(exe, p.DataDir)
+	binPath, binHash, err := selfbin.StageForHost(exe, p.DataDir)
 	if err != nil {
 		return 1, fmt.Errorf("staging the agent-sandbox binary: %w", err)
 	}
@@ -150,18 +192,7 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 	if hasSecrets {
 		envFile = p.SecretsFile()
 	}
-	runIn := sandbox.RunInput{
-		Container: container,
-		Labels:    labels.Container(proj, o.Name, cfg.Git, im.imageID, binHash),
-		Hostname:  project.Hostname(proj.Root),
-		Resources: cfg.Resources,
-		Mounts:    plan.Mounts,
-		EnvFile:   envFile,
-		Image:     im.tag,
-		Command:   sandbox.InitCommand(cfg, os.Getuid(), hostAddrs),
-	}
-	runArgv := sandbox.RunArgs(runIn)
-
+	uid, gid := os.Getuid(), os.Getgid()
 	command := o.Cmd
 	if len(command) == 0 {
 		command = cfg.Command
@@ -169,21 +200,109 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 	if len(command) == 0 {
 		command = []string{"bash", "-l"}
 	}
-	execArgv := sandbox.ExecArgs(sandbox.ExecInput{
+	execIn := sandbox.ExecInput{
 		Container: container,
-		UID:       os.Getuid(),
-		GID:       os.Getgid(),
+		UID:       uid,
+		GID:       gid,
 		Workdir:   workdir(e.cwd, proj.Root, tree),
 		TTY:       term.IsTerminal(int(os.Stdin.Fd())),
 		Env:       sandbox.SessionEnv(cfg.Env, sessionEnv(cfg, plan, gitEnv)),
 		Cmd:       command,
-	})
+	}
+
+	var runArgv, execArgv []string
+	var cfgHash string
+	var guestOverlaid []string
+	var sessionEnv []string
+	var secretNames []string
+	var stage func() error
+	if runtime.GOOS == "darwin" && hasSecrets {
+		vars, err := config.ReadEnvFile(p.SecretsFile())
+		if err != nil {
+			return 1, err
+		}
+		for _, v := range vars {
+			sessionEnv = append(sessionEnv, v.Name+"="+v.Value)
+			secretNames = append(secretNames, v.Name)
+		}
+		execIn.SecretNames = secretNames
+	}
+	if runtime.GOOS == "darwin" {
+		in := applecontainer.Input{
+			Container: container,
+			Labels:    labels.Container(proj, o.Name, cfg.Git, im.imageID, binHash),
+			Resources: cfg.Resources,
+			Plan:      plan,
+			Image:     im.tag,
+			DataDir:   p.DataDir,
+			Stat:      statPath,
+			Resolve:   filepath.EvalSymlinks,
+			// Lower is called once to learn the guest binds that the PID 1
+			// command must carry, then again with the real command.
+			Command: []string{"_init"},
+		}
+		_, binds, err := applecontainer.Lower(in)
+		if err != nil {
+			return 1, err
+		}
+		// The sandbox's own network outlives its container (a replaced
+		// container reuses it); stop and prune remove it.
+		gateway, err := e.pm.EnsureNetwork(ctx, container, labels.Network(proj, o.Name))
+		if err != nil {
+			return 1, err
+		}
+		in.Command = applecontainer.InitCommand(cfg, uid, hostAddrs, project.Hostname(proj.Root), gateway, binds)
+		lowered, _, err := applecontainer.Lower(in)
+		if err != nil {
+			return 1, err
+		}
+		stage = func() error {
+			if err := applecontainer.PrepareStaged(p.DataDir, container, lowered.Staged); err != nil {
+				return fmt.Errorf("staging file mounts: %w", err)
+			}
+			return nil
+		}
+		runArgv, cfgHash = lowered.Args, lowered.Hash
+		guestOverlaid = slices.Clone(binds.Ro)
+		// Every mount destination counts, as podman lists them all on Linux.
+		for _, rf := range slices.Concat(binds.RoFrom, binds.RwFrom) {
+			if _, dst, ok := strings.Cut(rf, ":"); ok {
+				guestOverlaid = append(guestOverlaid, dst)
+			}
+		}
+		// Apple container starts exec processes without a passwd entry for
+		// the host uid, so HOME would be "/" (verified). The home volume is
+		// mounted at the host user's home: say so explicitly.
+		execIn.Env = append(execIn.Env, "HOME="+p.Home)
+		if cfg.Git == "worktree" {
+			// virtiofs files show 0:0 in the guest, so git refuses the
+			// worktree as dubiously owned. Inside the sandbox the host user
+			// owns everything the session can see.
+			execIn.Env = sandbox.GitConfigAdd(execIn.Env, "safe.directory", "*")
+		}
+		execArgv = applecontainer.ExecArgs(execIn)
+	} else {
+		runIn := sandbox.RunInput{
+			Container: container,
+			Labels:    labels.Container(proj, o.Name, cfg.Git, im.imageID, binHash),
+			Hostname:  project.Hostname(proj.Root),
+			Resources: cfg.Resources,
+			Mounts:    plan.Mounts,
+			EnvFile:   envFile,
+			Image:     im.tag,
+			Command:   sandbox.InitCommand(cfg, uid, hostAddrs),
+		}
+		runArgv = sandbox.RunArgs(runIn)
+		cfgHash = sandbox.ConfigHash(runIn)
+		execArgv = sandbox.ExecArgs(execIn)
+	}
 
 	sb := &sandbox.Sandbox{
-		Podman:       e.pm,
-		Stdio:        podman.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr},
+		Engine:       e.pm,
+		Stdio:        engine.Stdio{In: os.Stdin, Out: os.Stdout, Err: os.Stderr},
 		Log:          os.Stderr,
 		Container:    container,
+		DataDir:      p.DataDir,
 		Lookup:       labels.Lookup(proj.ID, o.Name),
 		RunArgv:      runArgv,
 		LockDir:      p.RuntimeDir,
@@ -191,16 +310,18 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		Volumes:      plan.Volumes,
 		VolumeLabels: labels.Volume(proj),
 		VolumeImage:  im.base,
-		UID:          os.Getuid(),
-		GID:          os.Getgid(),
+		UID:          uid,
+		GID:          gid,
 		SeedDir:      p.HomeSeedDir(),
 		TmpDir:       p.RuntimeDir,
 		ImageID:      im.imageID,
 		BinaryHash:   binHash,
 		GitMode:      cfg.Git,
 		GitOverride:  o.Git != "",
-		ConfigHash:   sandbox.ConfigHash(runIn),
+		ConfigHash:   cfgHash,
 		Replace:      o.Replace,
+		SessionEnv:   sessionEnv,
+		Stage:        stage,
 	}
 	if err := sb.Ensure(ctx); err != nil {
 		return 1, err
@@ -210,13 +331,68 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 	if err != nil {
 		return code, err
 	}
+	var extra []scan.Finding
+	var after map[string]scan.FileState
+	if caseInsensitive {
+		after, err = scan.Snapshot(tree, denyPresent)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent-sandbox: recording protected files after the session: %v\n", err)
+			after = nil
+		} else {
+			extra = scan.Compare(baseline.Files, after)
+		}
+	}
 	e.postScan(ctx, container, scan.Input{
-		Root:       tree,
-		RootHadGit: proj.HasGit,
-		GitDir:     gitDir,
-		Deny:       deny,
-	}, plan, statePath)
+		Root:            tree,
+		RootHadGit:      proj.HasGit,
+		GitDir:          gitDir,
+		Deny:            deny,
+		CaseInsensitive: caseInsensitive,
+	}, extra, guestOverlaid, plan, statePath, baselinePath, baseline, after)
 	return code, nil
+}
+
+// statPath reports whether path is a directory, for the Apple lowering.
+func statPath(path string) (bool, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	return fi.IsDir(), nil
+}
+
+// caseCheck runs the case-insensitivity gate over dirs and every read-write
+// config mount, and reports whether any of them is on a case-insensitive
+// volume (the opt-in was then given, otherwise the gate refused).
+func (e *env) caseCheck(cfg config.Config, dirs []string) (bool, error) {
+	all := caseDirs(cfg, dirs)
+	if err := fspath.CheckCaseSensitive(all, cfg.AllowCaseInsensitiveFS, fspath.CaseSensitive); err != nil {
+		return false, err
+	}
+	for _, d := range all {
+		cs, err := fspath.CaseSensitive(d)
+		if err != nil {
+			return false, err
+		}
+		if !cs {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// caseDirs returns the paths whose case-insensitivity matters: the project,
+// worktree and main .git, plus read-write mounts. Read-only mounts are
+// staged copies (files) or host-enforced directory binds (PLAN.md 3.5), so
+// the case bypass does not apply to them.
+func caseDirs(cfg config.Config, dirs []string) []string {
+	all := slices.Clone(dirs)
+	for _, m := range cfg.Mounts {
+		if !m.RO {
+			all = append(all, m.Src)
+		}
+	}
+	return all
 }
 
 // denyList is the built-in deny-list plus core.hooksPath targets and git
@@ -278,7 +454,7 @@ func gitIncludes(rels []string, tree string, deny []string) ([]string, error) {
 
 // postScan runs the post-session scan (spec 7) and records and prints its
 // findings. Failures are warnings: the session has already run.
-func (e *env) postScan(ctx context.Context, container string, in scan.Input, plan mounts.Plan, statePath string) {
+func (e *env) postScan(ctx context.Context, container string, in scan.Input, extra []scan.Finding, guestOverlaid []string, plan mounts.Plan, statePath, baselinePath string, baseline *scan.Baseline, after map[string]scan.FileState) {
 	overlaid := map[string]bool{}
 	dsts, err := e.pm.MountDestinations(ctx, container)
 	if err != nil { // the sandbox is gone; fall back to this run's plan
@@ -289,8 +465,11 @@ func (e *env) postScan(ctx context.Context, container string, in scan.Input, pla
 	for _, d := range dsts {
 		overlaid[d] = true
 	}
+	for _, d := range guestOverlaid {
+		overlaid[d] = true
+	}
 	in.Overlaid = overlaid
-	current := scan.Scan(in)
+	current := append(scan.Scan(in), extra...)
 	recorded, err := scan.Load(statePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agent-sandbox: reading %s: %v\n", statePath, err)
@@ -301,6 +480,24 @@ func (e *env) postScan(ctx context.Context, container string, in scan.Input, pla
 	}
 	if len(all) > 0 {
 		fmt.Fprint(os.Stderr, scan.Warning(all, statePath))
+		// Remember that this run reported a protected-file change. If the
+		// user then deletes the findings file, the next startup accepts the
+		// current files as the baseline; a clean session does not need this
+		// marker because it replaces the baseline below.
+		if len(extra) > 0 && baseline != nil && baselinePath != "" {
+			marked := *baseline
+			marked.Findings = true
+			if err := scan.SaveBaseline(baselinePath, marked); err != nil {
+				fmt.Fprintf(os.Stderr, "agent-sandbox: saving protected-file baseline: %v\n", err)
+			}
+		}
+		return
+	}
+	// A clean session accepts the current protected files as the baseline.
+	if baselinePath != "" && after != nil {
+		if err := scan.SaveBaseline(baselinePath, scan.Baseline{Files: after}); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-sandbox: saving protected-file baseline: %v\n", err)
+		}
 	}
 }
 

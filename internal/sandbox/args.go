@@ -92,8 +92,15 @@ func runArgs(in RunInput, l map[string]string) []string {
 // hostAddrs are the host's own interface addresses (initd.InterfaceAddrs on
 // the host), blocked in restricted and allowlist mode.
 func InitCommand(cfg config.Config, uid int, hostAddrs []netip.Prefix) []string {
+	return InitCommandAt(mounts.BinaryPath, cfg, uid, hostAddrs)
+}
+
+// InitCommandAt is InitCommand with the sandbox binary's container path
+// spelled out: Apple container mounts the staged binary directory at
+// /opt/agent-sandbox/bin instead of a single file at mounts.BinaryPath.
+func InitCommandAt(binaryPath string, cfg config.Config, uid int, hostAddrs []netip.Prefix) []string {
 	cmd := []string{
-		mounts.BinaryPath, "_init",
+		binaryPath, "_init",
 		"--network=" + cfg.Network,
 		"--idle=" + cfg.IdleTimeout.String(),
 		"--uid=" + strconv.Itoa(uid),
@@ -131,7 +138,10 @@ type ExecInput struct {
 	Workdir   string
 	TTY       bool
 	Env       []string // K=V, see SessionEnv
-	Cmd       []string
+	// SecretNames are inherited from the exec CLI process environment by
+	// name only on Apple; podman leaves it empty.
+	SecretNames []string
+	Cmd         []string
 }
 
 // passEnv are taken from the host environment when set there. ZELLIJ is a
@@ -172,6 +182,24 @@ func GitSessionEnv(name, userName, userEmail string) []string {
 	return env
 }
 
+// GitConfigAdd appends one more GIT_CONFIG_KEY_n/VALUE_n pair to env from
+// GitSessionEnv, incrementing GIT_CONFIG_COUNT. The Apple container engine
+// uses it for safe.directory: virtiofs files appear 0:0 in the guest, so git
+// would otherwise refuse the worktree.
+func GitConfigAdd(env []string, key, value string) []string {
+	n := 0
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") {
+			if v, err := strconv.Atoi(strings.TrimPrefix(kv, "GIT_CONFIG_COUNT=")); err == nil {
+				n = v
+			}
+			env[i] = "GIT_CONFIG_COUNT=" + strconv.Itoa(n+1)
+			return append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, value))
+		}
+	}
+	return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0="+key, "GIT_CONFIG_VALUE_0="+value)
+}
+
 // ExecArgs returns the podman exec argv (spec 4.3). Stdin is always attached
 // (-i) so piped input works; a TTY (-t) only when stdin is a terminal.
 func ExecArgs(in ExecInput) []string {
@@ -180,39 +208,24 @@ func ExecArgs(in ExecInput) []string {
 		args = append(args, "-t")
 	}
 	args = append(args, "--user", fmt.Sprintf("%d:%d", in.UID, in.GID), "--workdir", in.Workdir)
+	args = append(args, SessionEnvArgs(in.Env)...)
+	args = append(args, in.Container)
+	return append(args, in.Cmd...)
+}
+
+// SessionEnvArgs returns the --env flags every engine's session argv shares:
+// the host's terminal variables, the wrapper's anti-telemetry defaults, then
+// the caller's env (config env first, wrapper env last, see SessionEnv).
+func SessionEnvArgs(env []string) []string {
+	var args []string
 	for _, k := range passEnv {
 		args = append(args, "--env", k)
 	}
 	for _, kv := range sessionEnv {
 		args = append(args, "--env", kv)
 	}
-	for _, kv := range in.Env {
+	for _, kv := range env {
 		args = append(args, "--env", kv)
 	}
-	args = append(args, in.Container)
-	return append(args, in.Cmd...)
-}
-
-// VolumeMarker is written into every volume by its init container.
-const VolumeMarker = ".agent-sandbox-volume"
-
-// VolumeInitArgs returns the one-shot podman run that gives a new volume to
-// the session user (spec 3.5): under keep-id a fresh volume belongs to
-// container root, and :U chowns it to --user. With a seedDir, its contents
-// are copied in.
-//
-// The init always leaves VolumeMarker behind. Podman chowns a volume that is
-// still empty to the user of the next container that mounts it, which is
-// the main container's --user 0:0, undoing :U (verified on podman 6.1).
-func VolumeInitArgs(volume string, uid, gid int, image, seedDir string) []string {
-	args := []string{
-		"run", "--rm", "--userns=keep-id", "--user", fmt.Sprintf("%d:%d", uid, gid),
-		"--network", "none", "--cap-drop=all", "--security-opt", "no-new-privileges",
-		"-v", volume + ":/v:U",
-	}
-	if seedDir == "" {
-		return append(args, image, "touch", "/v/"+VolumeMarker)
-	}
-	return append(args, "-v", seedDir+":/seed:ro,Z", image,
-		"sh", "-c", "cp -R --preserve=mode,timestamps /seed/. /v/ && touch /v/"+VolumeMarker)
+	return args
 }
