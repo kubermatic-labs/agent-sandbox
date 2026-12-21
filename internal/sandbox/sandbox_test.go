@@ -147,8 +147,17 @@ func TestExecStartsMissingContainer(t *testing.T) {
 	if n := len(f.CallsWith("volume", "create")); n != 2 {
 		t.Errorf("volume creates = %d, want 2", n)
 	}
-	if n := len(f.CallsWith("run", "--rm")); n != 2 {
-		t.Errorf("volume inits = %d, want 2", n)
+	inits := f.CallsWith("run", "--rm")
+	if n := len(inits); n != 2 {
+		t.Fatalf("volume inits = %d, want 2", n)
+	}
+	// A leftover init container must be findable by the project's labels.
+	for i, vol := range []string{"asb-x-home", "asb-x-go-mod"} {
+		for _, l := range []string{"agent-sandbox=1", "agent-sandbox.project-id=x", "agent-sandbox.volume=" + vol} {
+			if !slices.Contains(inits[i], l) {
+				t.Errorf("init of %s lacks label %s: %q", vol, l, inits[i])
+			}
+		}
 	}
 	if !w.volumes["asb-x-home"] || !w.volumes["asb-x-go-mod"] {
 		t.Errorf("volumes = %v", w.volumes)

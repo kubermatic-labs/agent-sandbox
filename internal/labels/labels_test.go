@@ -29,6 +29,10 @@ func TestLabels(t *testing.T) {
 		"volume": {Volume(p), map[string]string{
 			"agent-sandbox": "1", "agent-sandbox.project": "/src/p", "agent-sandbox.project-id": "p-1",
 		}},
+		"volume init": {VolumeInit("asb-p-1-home", Volume(p)), map[string]string{
+			"agent-sandbox": "1", "agent-sandbox.project": "/src/p", "agent-sandbox.project-id": "p-1",
+			"agent-sandbox.volume": "asb-p-1-home",
+		}},
 		"base image": {BaseImage(), map[string]string{"agent-sandbox": "1", "agent-sandbox.kind": "base"}},
 		"project image": {ProjectImage("/src/p", "p-1"), map[string]string{
 			"agent-sandbox": "1", "agent-sandbox.kind": "project",

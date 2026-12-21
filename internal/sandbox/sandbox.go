@@ -313,8 +313,10 @@ func (s *Sandbox) initVolume(ctx context.Context, v mounts.Volume) error {
 		defer cleanup()
 		seed = dir
 	}
-	err := s.Engine.InitVolume(ctx, v.Name, s.UID, s.GID, s.VolumeImage, seed, nil, false)
-	return err
+	// The init container carries the volume's labels plus the volume it works
+	// on, so a leftover one (podman killed before --rm ran) is found and pruned.
+	l := labels.VolumeInit(v.Name, s.VolumeLabels)
+	return s.Engine.InitVolume(ctx, v.Name, s.UID, s.GID, s.VolumeImage, seed, l, false)
 }
 
 // stageSeed copies the home seed into a private temp dir, which the init

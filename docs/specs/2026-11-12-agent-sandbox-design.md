@@ -56,6 +56,7 @@ Primary target host: Fedora, rootless podman 6.x, SELinux enforcing, ext4/btrfs.
   | `agent-sandbox.binary`     | sha256 of the agent-sandbox binary that started it      | containers                          |
   | `agent-sandbox.config`     | hash of the policy the container enforces (section 2.4) | containers                          |
   | `agent-sandbox.kind`       | `base` or `project` (section 3.3)                       | images                              |
+  | `agent-sandbox.volume`     | the volume a one-shot volume init container works on    | volume init containers              |
 
   A sandbox is looked up by `project-id` and `name`. `project-id` finds a project's volumes for cleanup, and
   `project` lets `prune --orphaned` tell whether the project still exists (section 2.5); volumes from before the
@@ -351,7 +352,8 @@ between projects: a shared home would let an agent in project A plant `~/.claude
   again, so ownership is fixed by a one-shot container (verified on podman 6.1):
 
   ```
-  podman run --rm --userns=keep-id --user <uid>:<gid> --network none
+  podman run --rm --label <volume labels> --label agent-sandbox.volume=<volume>
+    --userns=keep-id --user <uid>:<gid> --network none
     -v <volume>:/v:U [-v <seed copy>:/seed:ro,Z] <image> sh -c '[cp -R --preserve=mode,timestamps /seed/. /v/ &&] touch /v/.agent-sandbox-volume'
   ```
 
