@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/spf13/cobra"
-
 	"k8c.io/agent-sandbox/internal/app"
 	"k8c.io/agent-sandbox/internal/config"
 	"k8c.io/agent-sandbox/internal/credstore"
@@ -22,6 +20,8 @@ import (
 	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/proxy"
 	"k8c.io/agent-sandbox/internal/prune"
+
+	"github.com/spf13/cobra"
 )
 
 // commands are the implementations the CLI dispatches to; tests replace them.
@@ -489,16 +489,18 @@ func newProxyCmd() *cobra.Command {
 
 func newLoginCmd(cmds commands) *cobra.Command {
 	var preset string
+	var yes bool
 	cmd := &cobra.Command{
-		Use:   "login [PROFILE] [--preset " + strings.Join(credstore.PresetNames(), "|") + "]",
+		Use:   "login [PROFILE] [--preset " + strings.Join(credstore.PresetNames(), "|") + "] [--yes]",
 		Short: "Store a credential profile (KEY=VALUE variables for sessions) in the keychain",
 		Long: "Store a credential profile in the host keychain: variables a session gets with --profile or the\n" +
 			"profile config key. If stdin is a terminal it prompts, without echoing values; otherwise it reads KEY=VALUE\n" +
 			"lines from stdin. A PROFILE named like a preset (" + strings.Join(credstore.PresetNames(), ", ") + ") prompts for that\n" +
-			"agent's variables; PROFILE defaults to the preset's name.",
+			"agent's variables; PROFILE defaults to the preset's name. Replacing an existing profile asks first;\n" +
+			"without a terminal it needs --yes.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o := app.LoginOptions{Preset: preset}
+			o := app.LoginOptions{Preset: preset, Yes: yes}
 			if len(args) == 1 {
 				o.Name = args[0]
 			}
@@ -506,6 +508,7 @@ func newLoginCmd(cmds commands) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&preset, "preset", "", "prompt for an agent's variables: "+strings.Join(credstore.PresetNames(), ", "))
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "replace an existing profile without asking")
 	return cmd
 }
 

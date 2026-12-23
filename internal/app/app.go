@@ -10,8 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/term"
-
 	"k8c.io/agent-sandbox/internal/config"
 	"k8c.io/agent-sandbox/internal/credstore"
 	"k8c.io/agent-sandbox/internal/engine"
@@ -23,6 +21,8 @@ import (
 	"k8c.io/agent-sandbox/internal/project"
 	"k8c.io/agent-sandbox/internal/trust"
 	"k8c.io/agent-sandbox/internal/worktree"
+
+	"golang.org/x/term"
 )
 
 // env is the resolved host context shared by the commands.

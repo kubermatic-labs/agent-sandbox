@@ -426,7 +426,7 @@ Build output is streamed to the terminal. A failed build exits non-zero and neve
 - If the hash is missing or different:
   - TTY: show a unified diff against the snapshot (everything is new on first sight), print a summary of the
     security-relevant settings (`network`, `allow_cidrs`, `allow_domains`, `git`, `mounts`, `readonly`, `env`,
-    `worktree_copy`, the Containerfile, and the global-only `allow_case_insensitive_fs`) and ask `y/N`. On yes,
+    `worktree_copy`, `profile`, the Containerfile, and the global-only `allow_case_insensitive_fs`) and ask `y/N`. On yes,
     update the store.
   - No TTY: exit 1 with `untrusted sandbox config; run 'agent-sandbox trust'`.
 - The prompt needs a terminal on both stdin and stderr.
@@ -576,9 +576,9 @@ stays `CGO_ENABLED=0`:
   stdin with the secret base64-encoded, so it never appears in argv; reads use `find-generic-password -w`, listing
   parses `dump-keychain` (attributes only).
 - Linux: the Secret Service `login` collection over the D-Bus session bus (gnome-keyring, KWallet), items with the
-  attributes `service` and `username`. Without a session bus (`DBUS_SESSION_BUS_ADDRESS` unset and no
-  `$XDG_RUNTIME_DIR/bus` socket) agent-sandbox refuses before calling the library, which would otherwise fail with an
-  untyped error or try to autolaunch a bus.
+  attributes `service` and `username`. agent-sandbox refuses before calling the library unless godbus would find a
+  bus without autolaunching one: `DBUS_SESSION_BUS_ADDRESS` set to anything but an `autolaunch:` address, or a
+  `/run/user/<uid>/bus` socket. Otherwise the library would fail with an untyped error or run `dbus-launch`.
 
 Each profile is one item: service `agent-sandbox`, account the profile name (`[a-z0-9][a-z0-9-]{0,30}`), secret the
 JSON `{"version":1,"env":{...}}`, at most 2048 bytes (the macOS keychain limits service, account and password to about
@@ -593,21 +593,25 @@ Values must be non-empty and contain no NUL; they may contain newlines (a proces
 
 Commands:
 
-- `login [PROFILE] [--preset claude|opencode]` creates or replaces a profile. A `PROFILE` named like a preset implies
+- `login [PROFILE] [--preset claude|opencode] [-y]` creates or replaces a profile. A `PROFILE` named like a preset implies
   it; `PROFILE` defaults to the preset's name. When stdin is a terminal it prompts for each preset variable (Enter
   skips it) and then for any other variables, reading values without echo; the mode follows stdin alone, so a
   redirected stderr sends the prompts to `/dev/tty` (and login refuses if that cannot be opened) instead of reading
-  the terminal as echoed `KEY=VALUE` lines; a signal during hidden input restores the terminal
-  before exiting. Replacing an existing profile needs confirmation. When stdin is not a terminal it reads `KEY=VALUE` lines
-  from stdin (blank lines and `#` comments skipped, no prompts). A profile needs at least one variable.
+  the terminal as echoed `KEY=VALUE` lines; hidden input turns echo off itself (no reader goroutine touches the
+  terminal), after catching SIGINT, SIGQUIT, SIGTSTP, SIGTERM and SIGHUP, each of which aborts the login with the
+  terminal restored, so Ctrl-\ or Ctrl-Z cannot exit or suspend the process with echo off. Replacing an existing
+  profile needs confirmation, or `--yes`; when stdin is not a terminal it reads `KEY=VALUE` lines from stdin (blank
+  lines and `#` comments skipped, no prompts) and refuses to replace an existing profile without `--yes`.
+  A profile needs at least one variable.
 - `logout PROFILE` removes a profile; `profiles` lists names and variable names, never values.
 - Presets: `claude` asks for `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the host) and
   `ANTHROPIC_API_KEY`; `opencode` for `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`. Their endpoints
   are in the default allowlist; other providers need `allow_domains`.
 
 Delivery. A session uses `--profile NAME`, else the config's `profile`; `--profile=""` runs one without a profile.
-The profile is read once per invocation, before the image and container steps, so a missing profile or an
-unreachable keychain fails before anything starts. `_init` cannot carry it: PID 1 does not start sessions, and each
+The profile is read once per invocation, right after the approved config is loaded (the project config may name
+it, so after the trust check) and before any host state is created (runtime dir, worktree, baseline, images,
+container), so a missing profile or an unreachable keychain leaves nothing behind. `_init` cannot carry it: PID 1 does not start sessions, and each
 session is a separate `exec` that gets only the container's environment and its own `--env` flags. So the values go
 into the environment of the `podman exec` / `container exec` CLI process (`engine.Stdio.Env`), and the exec argv
 names only the keys as key-only `--env KEY`, which both engines resolve from their own environment, as for `TERM`
@@ -1021,7 +1025,7 @@ Fail closed, and never fall back to less isolation.
 | mount source refused / reserved env key     | error naming the entry and the rule it hit                                      |
 | trust not approved                          | exit 1 with diff (TTY) or `run 'agent-sandbox trust'`                          |
 | secrets.env has the wrong mode/type         | refuse with chmod hint / not a regular file                                     |
-| profile missing / keychain unreachable      | refuse before any image or container step; `agent-sandbox login NAME` / Secret Service or unlock hint |
+| profile missing / keychain unreachable      | refuse right after the trust check, before any host state is created; `agent-sandbox login NAME` / Secret Service or unlock hint |
 | keychain write not read back identically    | `login` fails; nothing reported as saved                                        |
 | image build fails                           | stream output, exit non-zero, running container untouched; Apple builder wedge names `container builder delete` |
 | `_init` cannot apply nftables               | init exits non-zero; wrapper prints logs + `modprobe nf_tables` hint, removes container |

@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
-
 	"k8c.io/agent-sandbox/internal/app"
 	"k8c.io/agent-sandbox/internal/image"
 	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/trust"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type recorder struct {
@@ -58,7 +58,7 @@ func (r *recorder) cmds() commands {
 			return r.err
 		},
 		login: func(_ context.Context, o app.LoginOptions, _ io.Writer) error {
-			r.calls = append(r.calls, fmt.Sprintf("login name=%s preset=%s", o.Name, o.Preset))
+			r.calls = append(r.calls, fmt.Sprintf("login name=%s preset=%s yes=%v", o.Name, o.Preset, o.Yes))
 			return r.err
 		},
 		logout: func(_ context.Context, name string, _ io.Writer) error {
@@ -210,10 +210,11 @@ func TestManagementCommands(t *testing.T) {
 		{[]string{"prune", "state", "--yes"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=false yes=true", 0},
 		{[]string{"prune", "everything"}, "", 1},
 		{[]string{"prune", "all", "--orphaned", "--all-projects"}, "", 1},
-		{[]string{"login", "claude"}, "login name=claude preset=", 0},
-		{[]string{"login", "--preset", "opencode"}, "login name= preset=opencode", 0},
-		{[]string{"login", "work", "--preset=claude"}, "login name=work preset=claude", 0},
-		{[]string{"login"}, "login name= preset=", 0},
+		{[]string{"login", "claude"}, "login name=claude preset= yes=false", 0},
+		{[]string{"login", "--preset", "opencode"}, "login name= preset=opencode yes=false", 0},
+		{[]string{"login", "work", "--preset=claude", "-y"}, "login name=work preset=claude yes=true", 0},
+		{[]string{"login", "ci", "--yes"}, "login name=ci preset= yes=true", 0},
+		{[]string{"login"}, "login name= preset= yes=false", 0},
 		{[]string{"login", "a", "b"}, "", 1},
 		{[]string{"logout", "claude"}, "logout claude", 0},
 		{[]string{"logout"}, "", 1},

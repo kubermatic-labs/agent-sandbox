@@ -12,9 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"k8c.io/agent-sandbox/internal/engine"
-
 	"k8c.io/agent-sandbox/internal/config"
+	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
 )

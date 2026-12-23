@@ -12,10 +12,11 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"golang.org/x/term"
-
 	"k8c.io/agent-sandbox/internal/config"
 	"k8c.io/agent-sandbox/internal/credstore"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
 )
 
 // sessionProfile returns the credential profile this session uses: the
@@ -56,6 +57,7 @@ func (rs *runState) profileKeys() []string {
 type LoginOptions struct {
 	Name   string // profile name; "" means the preset's name
 	Preset string // preset to prompt for; "" means none, or the preset Name names
+	Yes    bool   // replace an existing profile without asking
 }
 
 // Login creates or replaces a credential profile in the keychain (spec 3.6).
@@ -187,11 +189,15 @@ func login(ctx context.Context, st *credstore.Store, o LoginOptions, p prompter,
 	}
 	var env map[string]string
 	if p == nil {
+		// Nobody to ask: replacing stored credentials needs --yes.
+		if exists && !o.Yes {
+			return fmt.Errorf("profile %s exists (%s); pass --yes to replace it", name, strings.Join(oldKeys, ", "))
+		}
 		if env, err = parseEnvLines(in); err != nil {
 			return err
 		}
 	} else {
-		if exists {
+		if exists && !o.Yes {
 			ok, err := confirmLine(p, fmt.Sprintf("Profile %s exists with %s. Replace it? [y/N] ", name, strings.Join(oldKeys, ", ")))
 			if err != nil {
 				return err
@@ -326,34 +332,66 @@ func (t *termPrompter) Line(prompt string) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-// Secret reads without echo. A signal while it waits restores the terminal
-// before returning: dying with echo off would leave the user's shell blind.
+// secretSignals end hidden input. Keyboard signals keep working (ISIG stays
+// on), but none may stop or kill the process while echo is off: Ctrl-\
+// (SIGQUIT) would dump and exit, Ctrl-Z (SIGTSTP) would suspend, both leaving
+// the shell blind. Each aborts the login instead.
+var secretSignals = []os.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP, syscall.SIGTERM, syscall.SIGHUP}
+
+// Secret reads one line without echo. This goroutine alone changes the
+// terminal: the signals are caught before echo goes off, and echo is restored
+// on every return, so no signal can land between a reader turning echo off
+// and the restore (term.ReadPassword in another goroutine could).
 func (t *termPrompter) Secret(prompt string) (string, error) {
-	fmt.Fprint(t.out, prompt)
 	fd := int(t.in.Fd())
-	state, err := term.GetState(fd)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, secretSignals...)
+	defer signal.Stop(sigs)
+	restore, err := noEcho(fd)
 	if err != nil {
 		return "", err
 	}
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(sigs)
+	defer restore()
+	fmt.Fprint(t.out, prompt)
 	type result struct {
-		b   []byte
-		err error
+		line string
+		err  error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		b, err := term.ReadPassword(fd)
-		ch <- result{b, err}
+		// Through the same buffered reader as Line, so no input is lost
+		// between the two. A reader still blocked after an interrupt is
+		// abandoned: login then returns and the process exits.
+		line, err := t.r.ReadString('\n')
+		ch <- result{line, err}
 	}()
 	select {
 	case r := <-ch:
 		fmt.Fprintln(t.out)
-		return string(r.b), r.err
+		if r.err != nil && !errors.Is(r.err, io.EOF) {
+			return "", r.err
+		}
+		return strings.TrimRight(r.line, "\r\n"), nil
 	case <-sigs:
-		_ = term.Restore(fd, state)
 		fmt.Fprintln(t.out)
 		return "", errLoginInterrupted
 	}
+}
+
+// noEcho turns echo off on the terminal fd, keeping line editing (ICANON) and
+// keyboard signals (ISIG), and returns the function that restores the
+// previous settings.
+func noEcho(fd int) (func(), error) {
+	old, err := unix.IoctlGetTermios(fd, ioctlGetTermios)
+	if err != nil {
+		return nil, err
+	}
+	t := *old
+	t.Lflag &^= unix.ECHO
+	t.Lflag |= unix.ICANON | unix.ISIG
+	t.Iflag |= unix.ICRNL
+	if err := unix.IoctlSetTermios(fd, ioctlSetTermios, &t); err != nil {
+		return nil, err
+	}
+	return func() { _ = unix.IoctlSetTermios(fd, ioctlSetTermios, old) }, nil
 }

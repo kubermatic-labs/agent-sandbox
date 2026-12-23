@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/term"
-
 	"k8c.io/agent-sandbox/internal/applecontainer"
 	"k8c.io/agent-sandbox/internal/config"
 	"k8c.io/agent-sandbox/internal/credstore"
@@ -32,6 +30,8 @@ import (
 	"k8c.io/agent-sandbox/internal/selfbin"
 	"k8c.io/agent-sandbox/internal/volstore"
 	"k8c.io/agent-sandbox/internal/worktree"
+
+	"golang.org/x/term"
 )
 
 // runState is the shared input and output of the host-specific run
@@ -211,6 +211,13 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		}
 		cfg.Git = o.Git
 	}
+	// As soon as the approved config names it, before any host state is
+	// created (runtime dir, worktree, baseline, images, container): a
+	// missing profile or an unreachable keychain must leave nothing behind.
+	profileEnv, err := e.loadProfile(ctx, sessionProfile(o, cfg))
+	if err != nil {
+		return 1, err
+	}
 	gitDir, caseDirs, err := e.projectGitDirs(proj.Root)
 	if err != nil {
 		return 1, err
@@ -275,12 +282,6 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		}
 	}
 	hasSecrets, err := config.CheckSecrets(p.SecretsFile())
-	if err != nil {
-		return 1, err
-	}
-	// Read before anything starts: a missing profile or an unreachable
-	// keychain must not leave a fresh sandbox behind.
-	profileEnv, err := e.loadProfile(ctx, sessionProfile(o, cfg))
 	if err != nil {
 		return 1, err
 	}

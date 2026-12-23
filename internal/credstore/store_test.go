@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"k8c.io/agent-sandbox/internal/credstore/credstoretest"
+
 	"github.com/google/go-cmp/cmp"
 	"github.com/zalando/go-keyring"
-
-	"k8c.io/agent-sandbox/internal/credstore/credstoretest"
 )
 
 func TestSetGetRoundTrip(t *testing.T) {
@@ -213,26 +213,33 @@ func TestCheckDBus(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	stat := func(mode fs.FileMode, err error) func(string) (fs.FileInfo, error) {
 		return func(p string) (fs.FileInfo, error) {
-			if p != "/run/user/1/bus" {
+			if p != "/run/user/1000/bus" {
 				t.Errorf("stat(%q)", p)
 			}
 			return fakeInfo{mode: mode}, err
 		}
 	}
-	if err := checkDBus(env(map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}), nil); err != nil {
+	noBus := stat(0, fs.ErrNotExist)
+	if err := checkDBus(env(map[string]string{"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x"}), nil, 1000); err != nil {
 		t.Errorf("with address: %v", err)
 	}
-	if err := checkDBus(env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1"}), stat(fs.ModeSocket, nil)); err != nil {
+	if err := checkDBus(env(nil), stat(fs.ModeSocket, nil), 1000); err != nil {
 		t.Errorf("with bus socket: %v", err)
 	}
-	if err := checkDBus(env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1"}), stat(0, nil)); err == nil {
+	// autolaunch: makes godbus run dbus-launch unless the socket exists.
+	for _, a := range []string{"autolaunch:", "autolaunch:scope=*user"} {
+		if err := checkDBus(env(map[string]string{"DBUS_SESSION_BUS_ADDRESS": a}), noBus, 1000); err == nil {
+			t.Errorf("%q accepted without a bus socket", a)
+		}
+		if err := checkDBus(env(map[string]string{"DBUS_SESSION_BUS_ADDRESS": a}), stat(fs.ModeSocket, nil), 1000); err != nil {
+			t.Errorf("%q with bus socket: %v", a, err)
+		}
+	}
+	if err := checkDBus(env(nil), stat(0, nil), 1000); err == nil {
 		t.Error("regular file accepted as the bus")
 	}
-	if err := checkDBus(env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1"}), stat(0, fs.ErrNotExist)); err == nil || !strings.Contains(err.Error(), "secrets.env") {
+	if err := checkDBus(env(map[string]string{"XDG_RUNTIME_DIR": "/run/user/1000"}), noBus, 1000); err == nil || !strings.Contains(err.Error(), "secrets.env") {
 		t.Errorf("no bus: %v", err)
-	}
-	if err := checkDBus(env(nil), nil); err == nil {
-		t.Error("no env accepted")
 	}
 }
 

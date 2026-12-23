@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
-
 	"k8c.io/agent-sandbox/internal/config"
 	"k8c.io/agent-sandbox/internal/credstore"
 	"k8c.io/agent-sandbox/internal/credstore/credstoretest"
 	"k8c.io/agent-sandbox/internal/mounts"
 	"k8c.io/agent-sandbox/internal/paths"
 	"k8c.io/agent-sandbox/internal/project"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // scriptPrompter answers prompts from a script and records them. Secret
@@ -80,7 +80,15 @@ func TestLoginReplaceConfirmation(t *testing.T) {
 	if err := st.Set(ctx, "work", map[string]string{"OLD": "1"}); err != nil {
 		t.Fatal(err)
 	}
-	p := &scriptPrompter{answers: []string{"n"}}
+	// --yes skips the question.
+	p := &scriptPrompter{answers: []string{"X", "secret:1", ""}}
+	if err := login(ctx, st, LoginOptions{Name: "work", Yes: true}, p, nil, &bytes.Buffer{}); err != nil {
+		t.Fatalf("--yes: %v (prompts %q)", err, p.prompts)
+	}
+	if err := st.Set(ctx, "work", map[string]string{"OLD": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	p = &scriptPrompter{answers: []string{"n"}}
 	if err := login(ctx, st, LoginOptions{Name: "work"}, p, nil, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "nothing changed") {
 		t.Errorf("declined replace: %v", err)
 	}
@@ -118,6 +126,20 @@ func TestLoginNonInteractive(t *testing.T) {
 	got, _ := st.Get(context.Background(), "ci")
 	if diff := cmp.Diff(map[string]string{"OPENAI_API_KEY": "sk-o", "K": "a=b"}, got); diff != "" {
 		t.Errorf("profile (-want +got):\n%s", diff)
+	}
+	// Replacing without a terminal needs --yes.
+	err := login(context.Background(), st, LoginOptions{Name: "ci"}, nil, strings.NewReader("OPENAI_API_KEY=sk-new\n"), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "pass --yes") || strings.Contains(err.Error(), "sk-") {
+		t.Errorf("replace without --yes: %v", err)
+	}
+	if got, _ := st.Get(context.Background(), "ci"); got["OPENAI_API_KEY"] != "sk-o" {
+		t.Error("profile replaced without --yes")
+	}
+	if err := login(context.Background(), st, LoginOptions{Name: "ci", Yes: true}, nil, strings.NewReader("OPENAI_API_KEY=sk-new\n"), &bytes.Buffer{}); err != nil {
+		t.Fatalf("replace with --yes: %v", err)
+	}
+	if got, _ := st.Get(context.Background(), "ci"); got["OPENAI_API_KEY"] != "sk-new" {
+		t.Errorf("profile after --yes: %v", got)
 	}
 	for _, tc := range []struct{ in, want string }{
 		{"novalue\n", "line 1: want KEY=VALUE"},

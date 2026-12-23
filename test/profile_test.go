@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"k8c.io/agent-sandbox/internal/credstore"
 )
 
 // profileHarness drives one engine's sandbox for testProfileEnv.
@@ -36,14 +38,24 @@ func testProfileEnv(t *testing.T, h profileHarness) {
 	marker := "pv-" + id
 	value := marker + ` a=b#c 'd' "e" $f \g`
 
+	// Skip only where no keychain can be reached: no session bus or security
+	// tool, or no Secret Service on the bus. Any other login failure, such as
+	// a read-back mismatch, fails the test.
+	if err := credstore.CheckAvailable(); err != nil {
+		t.Skipf("no keychain: %v", err)
+	}
 	r := h.run(nil, "ASB_IT_SECRET="+value+"\n", "login", name)
 	if r.code != 0 {
-		if strings.Contains(r.stderr, "keychain") || strings.Contains(r.stderr, "D-Bus") {
-			t.Skipf("no keychain: %s", r.stderr)
+		if strings.Contains(r.stderr, "org.freedesktop.secrets") {
+			t.Skipf("no Secret Service provider on the session bus: %s", r.stderr)
 		}
 		t.Fatalf("login: exit %d\n%s", r.code, r.stderr)
 	}
-	t.Cleanup(func() { h.run(nil, "", "logout", name) })
+	t.Cleanup(func() {
+		if r := h.run(nil, "", "logout", name); r.code != 0 {
+			t.Errorf("logout %s: exit %d\n%s", name, r.code, r.stderr)
+		}
+	})
 	if r := h.run(nil, "", "profiles"); r.code != 0 || !strings.Contains(r.stdout, name) || strings.Contains(r.stdout, marker) {
 		t.Errorf("profiles: exit %d, stdout %q", r.code, r.stdout)
 	}
@@ -63,7 +75,10 @@ func testProfileEnv(t *testing.T, h profileHarness) {
 	h.afterSession(marker)
 
 	edited := "pv2-" + id
-	if r := h.run(nil, "ASB_IT_SECRET="+edited+"\n", "login", name); r.code != 0 {
+	if r := h.run(nil, "ASB_IT_SECRET="+edited+"\n", "login", name); r.code == 0 || !strings.Contains(r.stderr, "--yes") {
+		t.Errorf("replace without --yes: exit %d\n%s", r.code, r.stderr)
+	}
+	if r := h.run(nil, "ASB_IT_SECRET="+edited+"\n", "login", "--yes", name); r.code != 0 {
 		t.Fatalf("login (edit): exit %d\n%s", r.code, r.stderr)
 	}
 	r = h.run(nil, "", "--profile", name, "--", "printenv", "ASB_IT_SECRET")

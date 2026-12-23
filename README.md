@@ -249,7 +249,7 @@ optional; `secrets.env` keeps working, and a profile's values win over it.
 agent-sandbox login claude              # preset: CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY
 agent-sandbox login opencode            # preset: OPENCODE_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY
 agent-sandbox login work --preset claude   # a second profile with the claude prompts
-agent-sandbox login ci < vars.env       # no terminal: KEY=VALUE lines from stdin
+agent-sandbox login ci -y < vars.env    # no terminal: KEY=VALUE lines from stdin; -y replaces an existing one
 agent-sandbox profiles                  # profile names and variable names, never values
 agent-sandbox logout work
 agent-sandbox --profile claude -- claude
@@ -257,7 +257,8 @@ agent-sandbox --profile claude -- claude
 
 - When stdin is a terminal, `login` prompts for each preset variable (Enter skips it) and then for any other
   variables; values are read without echo, and with stderr redirected the prompts go to the terminal (`/dev/tty`). A profile needs at least one variable. Logging in to an existing profile asks before
-  replacing it. When stdin is not a terminal it reads `KEY=VALUE` lines (blank lines and `#` comments are skipped).
+  replacing it; without a terminal it refuses unless `--yes` is given. Ctrl-C, Ctrl-\ or Ctrl-Z during hidden input
+  abort the login (nothing is saved) and restore the terminal. When stdin is not a terminal it reads `KEY=VALUE` lines (blank lines and `#` comments are skipped).
 - Profile keys follow the config `env` rules: valid names, none of the variables the wrapper sets itself (see
   [Configuration](#configuration)). A profile holds at most about 2 KB (the macOS keychain's limit).
 - A profile is read from the keychain every time a session starts and given only to that session: its values go
@@ -304,7 +305,7 @@ race), and the scan's engine call and state-lock wait are bounded.
 | `agent-sandbox stop [-n NAME \| --all]` | stop a sandbox of this project now (`--all`: all of this project's) |
 | `agent-sandbox worktree list` | worktree-mode worktrees: branch, commits ahead, dirty, running, path |
 | `agent-sandbox worktree rm NAME [--force] [--delete-branch]` | remove a worktree (the branch stays by default) |
-| `agent-sandbox login [PROFILE] [--preset claude\|opencode]` | store a credential profile in the keychain; see [Credential profiles](#credential-profiles) |
+| `agent-sandbox login [PROFILE] [--preset claude\|opencode] [-y]` | store a credential profile in the keychain; see [Credential profiles](#credential-profiles) |
 | `agent-sandbox logout PROFILE` | remove a credential profile |
 | `agent-sandbox profiles` | list credential profiles and their variable names |
 | `agent-sandbox prune KIND... [--orphaned \| --all-projects] [--base] [--force] [--dry-run] [-y]` | remove this project's `containers`, `volumes`, `images`, `state` or `all`; see [Cleaning up](#cleaning-up) |
