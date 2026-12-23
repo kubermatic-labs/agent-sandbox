@@ -59,7 +59,7 @@ func (e *env) buildExecArgv(rs *runState, plan mounts.Plan, tree string, gitEnv 
 		GID:       rs.gid,
 		Workdir:   workdir(e.cwd, rs.proj.Root, tree),
 		TTY:       rs.tty,
-		Env:       sandbox.SessionEnv(rs.cfg.Env, sessionEnv(rs.cfg, plan, gitEnv)),
+		Env:       sandbox.SessionEnv(rs.cfg.Env, rs.profileKeys(), sessionEnv(rs.cfg, plan, gitEnv)),
 		Cmd:       rs.command,
 	}
 	return sandbox.ExecArgs(execIn)

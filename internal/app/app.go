@@ -13,6 +13,7 @@ import (
 	"golang.org/x/term"
 
 	"k8c.io/agent-sandbox/internal/config"
+	"k8c.io/agent-sandbox/internal/credstore"
 	"k8c.io/agent-sandbox/internal/engine"
 	"k8c.io/agent-sandbox/internal/flock"
 	"k8c.io/agent-sandbox/internal/fspath"
@@ -36,6 +37,9 @@ type env struct {
 	// networkCleanupTimeout overrides defaultNetworkCleanupTimeout for a failed
 	// start's network cleanup; zero means the default.
 	networkCleanupTimeout time.Duration
+	// openStore opens the credential profile store; nil means
+	// credstore.Open (the host keychain).
+	openStore func() (*credstore.Store, error)
 }
 
 // hostVolumes describes the host volumes for worktree placement (spec 5.3).
