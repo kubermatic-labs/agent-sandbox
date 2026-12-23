@@ -493,7 +493,7 @@ func newLoginCmd(cmds commands) *cobra.Command {
 		Use:   "login [PROFILE] [--preset " + strings.Join(credstore.PresetNames(), "|") + "]",
 		Short: "Store a credential profile (KEY=VALUE variables for sessions) in the keychain",
 		Long: "Store a credential profile in the host keychain: variables a session gets with --profile or the\n" +
-			"profile config key. On a terminal it prompts, without echoing values; otherwise it reads KEY=VALUE\n" +
+			"profile config key. If stdin is a terminal it prompts, without echoing values; otherwise it reads KEY=VALUE\n" +
 			"lines from stdin. A PROFILE named like a preset (" + strings.Join(credstore.PresetNames(), ", ") + ") prompts for that\n" +
 			"agent's variables; PROFILE defaults to the preset's name.",
 		Args: cobra.MaximumNArgs(1),

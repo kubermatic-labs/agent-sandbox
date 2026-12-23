@@ -255,9 +255,9 @@ agent-sandbox logout work
 agent-sandbox --profile claude -- claude
 ```
 
-- On a terminal, `login` prompts for each preset variable (Enter skips it) and then for any other variables; values
-  are read without echo. A profile needs at least one variable. Logging in to an existing profile asks before
-  replacing it. Without a terminal it reads `KEY=VALUE` lines (blank lines and `#` comments are skipped).
+- When stdin is a terminal, `login` prompts for each preset variable (Enter skips it) and then for any other
+  variables; values are read without echo, and with stderr redirected the prompts go to the terminal (`/dev/tty`). A profile needs at least one variable. Logging in to an existing profile asks before
+  replacing it. When stdin is not a terminal it reads `KEY=VALUE` lines (blank lines and `#` comments are skipped).
 - Profile keys follow the config `env` rules: valid names, none of the variables the wrapper sets itself (see
   [Configuration](#configuration)). A profile holds at most about 2 KB (the macOS keychain's limit).
 - A profile is read from the keychain every time a session starts and given only to that session: its values go

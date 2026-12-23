@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -244,5 +245,34 @@ func TestProfileSessionEnvDelivery(t *testing.T) {
 	rs.profileEnv = nil
 	if sb := e.newSandbox(rs); len(sb.Stdio.Env) != 0 {
 		t.Errorf("no profile: Stdio.Env = %q", sb.Stdio.Env)
+	}
+}
+
+type nopWriteCloser struct{ bytes.Buffer }
+
+func (*nopWriteCloser) Close() error { return nil }
+
+// With stdin on a terminal, login prompts with hidden input even when stderr
+// is redirected: prompts then go to the controlling terminal, and without
+// one login refuses rather than read the terminal with echo on.
+func TestPromptWriter(t *testing.T) {
+	var stderr bytes.Buffer
+	never := func() (io.WriteCloser, error) { t.Error("opened the terminal although stderr is one"); return nil, nil }
+	w, closeW, err := promptWriter(true, &stderr, never)
+	if err != nil || w != io.Writer(&stderr) {
+		t.Fatalf("stderr TTY: %v, %v", w, err)
+	}
+	closeW()
+
+	tty := &nopWriteCloser{}
+	w, closeW, err = promptWriter(false, &stderr, func() (io.WriteCloser, error) { return tty, nil })
+	if err != nil || w != io.Writer(tty) {
+		t.Fatalf("stderr redirected: %v, %v", w, err)
+	}
+	closeW()
+
+	_, _, err = promptWriter(false, &stderr, func() (io.WriteCloser, error) { return nil, errors.New("no tty") })
+	if err == nil || !strings.Contains(err.Error(), "pipe KEY=VALUE lines") {
+		t.Errorf("no terminal: %v, want a refusal", err)
 	}
 }

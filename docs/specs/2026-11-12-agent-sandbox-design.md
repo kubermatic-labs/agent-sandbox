@@ -594,9 +594,11 @@ Values must be non-empty and contain no NUL; they may contain newlines (a proces
 Commands:
 
 - `login [PROFILE] [--preset claude|opencode]` creates or replaces a profile. A `PROFILE` named like a preset implies
-  it; `PROFILE` defaults to the preset's name. On a terminal it prompts for each preset variable (Enter skips it) and
-  then for any other variables, reading values without echo; a signal during hidden input restores the terminal
-  before exiting. Replacing an existing profile needs confirmation. Without a terminal it reads `KEY=VALUE` lines
+  it; `PROFILE` defaults to the preset's name. When stdin is a terminal it prompts for each preset variable (Enter
+  skips it) and then for any other variables, reading values without echo; the mode follows stdin alone, so a
+  redirected stderr sends the prompts to `/dev/tty` (and login refuses if that cannot be opened) instead of reading
+  the terminal as echoed `KEY=VALUE` lines; a signal during hidden input restores the terminal
+  before exiting. Replacing an existing profile needs confirmation. When stdin is not a terminal it reads `KEY=VALUE` lines
   from stdin (blank lines and `#` comments skipped, no prompts). A profile needs at least one variable.
 - `logout PROFILE` removes a profile; `profiles` lists names and variable names, never values.
 - Presets: `claude` asks for `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token` on the host) and

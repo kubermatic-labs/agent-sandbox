@@ -59,18 +59,43 @@ type LoginOptions struct {
 }
 
 // Login creates or replaces a credential profile in the keychain (spec 3.6).
-// On a terminal it prompts, with hidden input for values; otherwise it reads
-// KEY=VALUE lines from stdin.
+// When stdin is a terminal it prompts, with hidden input for values;
+// otherwise it reads KEY=VALUE lines from stdin.
 func Login(ctx context.Context, o LoginOptions, out io.Writer) error {
 	st, err := credstore.Open()
 	if err != nil {
 		return err
 	}
 	var p prompter
-	if interactive() {
-		p = newTermPrompter(os.Stdin, os.Stderr)
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		w, closeW, err := promptWriter(term.IsTerminal(int(os.Stderr.Fd())), os.Stderr, openTTY)
+		if err != nil {
+			return err
+		}
+		defer closeW()
+		p = newTermPrompter(os.Stdin, w)
 	}
 	return login(ctx, st, o, p, os.Stdin, out)
+}
+
+// promptWriter returns where login prompts go when stdin is a terminal. The
+// mode follows stdin alone: reading a terminal stdin as KEY=VALUE lines would
+// echo a pasted secret. Prompts go to stderr when it is a terminal, else to
+// the controlling terminal (stderr redirected, e.g. 2>log); if that cannot be
+// opened, login refuses instead of reading with echo on.
+func promptWriter(stderrTTY bool, stderr io.Writer, open func() (io.WriteCloser, error)) (io.Writer, func(), error) {
+	if stderrTTY {
+		return stderr, func() {}, nil
+	}
+	tty, err := open()
+	if err != nil {
+		return nil, nil, fmt.Errorf("stdin is a terminal but stderr is not, and the terminal cannot be opened for the prompts (%w); pipe KEY=VALUE lines on stdin instead", err)
+	}
+	return tty, func() { _ = tty.Close() }, nil
+}
+
+func openTTY() (io.WriteCloser, error) {
+	return os.OpenFile("/dev/tty", os.O_WRONLY, 0)
 }
 
 // Logout removes a credential profile from the keychain.
