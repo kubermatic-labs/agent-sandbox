@@ -21,6 +21,7 @@ import (
 	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/proxy"
 	"k8c.io/agent-sandbox/internal/prune"
+	"k8c.io/agent-sandbox/internal/remote"
 
 	"github.com/spf13/cobra"
 )
@@ -91,7 +92,9 @@ func main() {
 // keep the default signal disposition (login restores the terminal itself
 // when a signal arrives during hidden input): _init has its own signal.Notify loop,
 // _proxy must die on SIGTERM so _init notices via SIGCHLD, _session execs,
-// and _sessions, _ready and _end-session are short wrapper commands.
+// and _sessions, _ready and _end-session are short wrapper commands. _remote
+// and _remote-session run another command of the CLI through this function, so
+// that command gets the handling it has in a shell.
 func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 	if !usesSignalContext(args) && !onlyLists(args) {
 		return runContext(context.Background(), args, stderr, cmds)
@@ -174,6 +177,7 @@ func usesSignalContext(args []string) bool {
 		"stop": true, "worktree": true, "prune": true,
 		"login": true, "logout": true, "profiles": true, "logs": true, "version": true,
 		"_init": true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true, "_end-session": true,
+		"_remote": true, remote.SessionCommand: true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -278,6 +282,7 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 		newStatusCmd(cmds), newLogsCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
 		newLoginCmd(cmds), newLogoutCmd(cmds), newProfilesCmd(cmds), newVersionCmd(cmds),
 		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newReadyCmd(code), newSessionCmd(code, cmds), newEndSessionCmd(code),
+		newRemoteCmd(code, cmds), newRemoteSessionCmd(code, cmds),
 	)
 	return root
 }
@@ -533,6 +538,56 @@ func newEndSessionCmd(code *int) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// newRemoteCmd runs one request of the desktop app, which calls it over SSH
+// (desktop design 5.7). Hidden: users never run it. The request is checked by
+// package remote, not cobra.
+func newRemoteCmd(code *int, cmds commands) *cobra.Command {
+	return &cobra.Command{
+		Use:                "_remote WORD",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			*code = remote.Main(cmd.Context(), args, cmd.OutOrStdout(), cmd.ErrOrStderr(), func(args []string) int {
+				return runRemote(args, cmd.ErrOrStderr(), cmds)
+			})
+			return nil
+		},
+	}
+}
+
+// newRemoteSessionCmd is the process of a session that _remote started in tmux.
+func newRemoteSessionCmd(code *int, cmds commands) *cobra.Command {
+	return &cobra.Command{
+		Use:    remote.SessionCommand + " ID",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			*code = remote.SessionMain(cmd.Context(), args[0], cmd.ErrOrStderr(), func(args []string) int {
+				return runRemote(args, cmd.ErrOrStderr(), cmds)
+			})
+			return nil
+		},
+	}
+}
+
+// runRemote is runWithSignals for a command that _remote runs. Signals that
+// arrive after a session must not end the process before its exit code is
+// recorded, so they stay caught once the main run command handles them. A
+// second one during startup still terminates: signal.Reset undoes this too.
+func runRemote(args []string, stderr io.Writer, cmds commands) int {
+	if run := cmds.run; run != nil {
+		cmds.run = func(ctx context.Context, o app.RunOptions) (int, error) {
+			caught := []os.Signal{os.Interrupt, syscall.SIGTERM}
+			if !signal.Ignored(syscall.SIGHUP) {
+				caught = append(caught, syscall.SIGHUP)
+			}
+			signal.Notify(make(chan os.Signal, 1), caught...)
+			return run(ctx, o)
+		}
+	}
+	return runWithSignals(args, stderr, cmds)
 }
 
 // newProxyCmd is the allowlist proxy (spec 4.4), started by _init as its
