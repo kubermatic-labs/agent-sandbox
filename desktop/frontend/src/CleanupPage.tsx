@@ -94,6 +94,9 @@ export function CleanupPage({ projects, root, refresh }: Props) {
               />
             )}
           </div>
+          {options.scope === 'orphaned' && (
+            <p className="text-muted-foreground text-sm">A folder on a drive that is not connected counts as gone, too.</p>
+          )}
           <div className="flex flex-col gap-2 text-sm">
             {KINDS.map((k) => (
               <label key={k.key} className="flex items-center gap-2">

@@ -128,10 +128,44 @@ func TestSession(t *testing.T) {
 	if sb := find(); sb == nil || sb.State != "running" || sb.Sessions == nil || *sb.Sessions != 0 {
 		t.Errorf("after closing the session: %+v", sb)
 	}
+	if log, err := c.Logs(ctx, root, "app"); err != nil || log == "" {
+		t.Errorf("log %q, %v", log, err)
+	}
+	if state, err := c.TrustState(ctx, root); err != nil || state != "absent" {
+		t.Errorf("trust %q, %v", state, err)
+	}
+	if ps, err := c.ProjectStatus(ctx, root); err != nil || ps.ProjectRoot != root || len(ps.Sandboxes) != 1 {
+		t.Errorf("project status %+v, %v", ps, err)
+	}
+
+	// The sandbox stops between the plan and the cleanup, so the plan is outdated.
+	o := cli.PruneOptions{Scope: "project", Root: root, Containers: true, Volumes: true, Images: true, State: true}
+	old, err := c.PlanPrune(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Stop(ctx, root, "app"); err != nil {
 		t.Error(err)
 	}
 	if sb := find(); sb != nil && sb.State == "running" {
 		t.Errorf("after stop: %+v", sb)
+	}
+	if err := c.Prune(ctx, o, old.ID); err == nil {
+		t.Error("pruned with an outdated plan")
+	}
+	plan, err := c.PlanPrune(ctx, o)
+	if err != nil || len(plan.Remove) == 0 {
+		t.Fatalf("%+v, %v", plan, err)
+	}
+	for _, i := range plan.Remove {
+		if i.ProjectRoot != root {
+			t.Fatalf("the plan holds something of another project: %+v", i)
+		}
+	}
+	if err := c.Prune(ctx, o, plan.ID); err != nil {
+		t.Error(err)
+	}
+	if plan, err = c.PlanPrune(ctx, o); err != nil || len(plan.Remove) != 0 {
+		t.Errorf("after the cleanup: %+v, %v", plan, err)
 	}
 }
