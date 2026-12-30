@@ -813,7 +813,7 @@ func TestPromptSubcommandHelper(t *testing.T) {
 	c, root := helperPromptCheck(t)
 	cmds := commands{trust: func(context.Context, bool, io.Writer) error {
 		fmt.Fprintln(os.Stdout, "ready")
-		_, err := trust.PromptContext(c, root, "", os.Stdin, os.Stderr)
+		_, err := trust.PromptContext(context.Background(), c, root, "", os.Stdin, os.Stderr)
 		return err
 	}}
 	os.Exit(runWithSignals([]string{"trust"}, os.Stderr, cmds))

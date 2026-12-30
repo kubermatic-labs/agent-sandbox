@@ -194,7 +194,7 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		return 1, err
 	}
 	defer releasePrune()
-	state, err := e.checkTrust()
+	state, err := e.checkTrust(ctx)
 	if err != nil {
 		return 1, err
 	}

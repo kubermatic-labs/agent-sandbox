@@ -152,7 +152,7 @@ var errUntrusted = errors.New("untrusted sandbox config; run 'agent-sandbox trus
 
 // checkTrust gates .agent-sandbox/ (spec 3.4): trusted or absent passes; an
 // untrusted one is shown and prompted for on a terminal, refused otherwise.
-func (e *env) checkTrust() (trust.State, error) {
+func (e *env) checkTrust(ctx context.Context) (trust.State, error) {
 	c, err := trust.Evaluate(e.proj.Root, e.trustStore())
 	if err != nil {
 		return 0, err
@@ -164,7 +164,7 @@ func (e *env) checkTrust() (trust.State, error) {
 	if !interactive() {
 		return 0, errUntrusted
 	}
-	ok, err := trust.PromptContext(c, e.proj.Root, e.trustPromptContext(), os.Stdin, os.Stderr)
+	ok, err := trust.PromptContext(ctx, c, e.proj.Root, e.trustPromptContext(), os.Stdin, os.Stderr)
 	if err != nil {
 		return 0, err
 	}

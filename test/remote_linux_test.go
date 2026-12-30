@@ -273,6 +273,18 @@ func TestRemoteTrust(t *testing.T) {
 	if out, err := h.command("task", "", "trust").CombinedOutput(); err == nil {
 		t.Errorf("trust without a terminal: %s", out)
 	}
+	// Ending a session that waits at the question ends it, without approval.
+	id := "ended" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	term := h.terminal(80, 24, "start", id, "-n", "dev")
+	term.WaitFor("[y/N]")
+	h.op("end", id)
+	if code := h.waitEnd(id); code != 1 {
+		t.Errorf("ended at the question: exit %d\n%q", code, term.Output())
+	}
+	term.Wait()
+	if out := h.op("run", "", "trust", "--json"); !strings.Contains(out, `"untrusted"`) {
+		t.Errorf("after ending: %s", out)
+	}
 	for i, tt := range []struct {
 		answer string
 		code   int

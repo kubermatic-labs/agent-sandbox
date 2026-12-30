@@ -23,7 +23,7 @@ func Build(ctx context.Context, opts image.BuildOptions) error {
 		return err
 	}
 	defer release()
-	state, err := e.checkTrust()
+	state, err := e.checkTrust(ctx)
 	if err != nil {
 		return err
 	}
@@ -42,7 +42,7 @@ func Build(ctx context.Context, opts image.BuildOptions) error {
 // snapshot and asks for approval (spec 3.4). With asJSON it only reports the
 // state on out: it never asks, approves or changes the trust record, and an
 // untrusted config is not an error.
-func Trust(_ context.Context, asJSON bool, out io.Writer) error {
+func Trust(ctx context.Context, asJSON bool, out io.Writer) error {
 	e, err := resolve()
 	if err != nil {
 		return err
@@ -72,7 +72,7 @@ func Trust(_ context.Context, asJSON bool, out io.Writer) error {
 	if !interactive() {
 		return fmt.Errorf("approving %s needs a terminal", dir)
 	}
-	ok, err := trust.PromptContext(c, e.proj.Root, e.trustPromptContext(), os.Stdin, os.Stderr)
+	ok, err := trust.PromptContext(ctx, c, e.proj.Root, e.trustPromptContext(), os.Stdin, os.Stderr)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package trust
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -62,14 +63,15 @@ func (c *Check) Summary() string {
 }
 
 // Prompt shows the diff and summary on out and asks for approval on in.
-func Prompt(c *Check, root string, in io.Reader, out io.Writer) (bool, error) {
-	return PromptContext(c, root, "", in, out)
+func Prompt(ctx context.Context, c *Check, root string, in io.Reader, out io.Writer) (bool, error) {
+	return PromptContext(ctx, c, root, "", in, out)
 }
 
 // PromptContext is Prompt with extra context appended to the security
 // summary: global settings that cannot appear in the project config, such as
-// allow_case_insensitive_fs (spec 3.4).
-func PromptContext(c *Check, root, extra string, in io.Reader, out io.Writer) (bool, error) {
+// allow_case_insensitive_fs (spec 3.4). When ctx ends, nothing is approved, and
+// the read of in stays behind until the process ends.
+func PromptContext(ctx context.Context, c *Check, root, extra string, in io.Reader, out io.Writer) (bool, error) {
 	diff, err := c.Diff()
 	if err != nil {
 		return false, err
@@ -81,11 +83,28 @@ func PromptContext(c *Check, root, extra string, in io.Reader, out io.Writer) (b
 	fmt.Fprintf(out, "agent-sandbox: %s %s:\n\n%s\nSecurity-relevant settings:\n%s%s\n",
 		filepath.Join(root, DirName), what, diff, c.Summary(), extra)
 	fmt.Fprint(out, "Trust this sandbox config? [y/N] ")
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
+	type answer struct {
+		line string
+		err  error
 	}
-	switch strings.ToLower(strings.TrimSpace(line)) {
+	answers := make(chan answer, 1)
+	go func() {
+		line, err := bufio.NewReader(in).ReadString('\n')
+		answers <- answer{line, err}
+	}()
+	var a answer
+	select {
+	case a = <-answers:
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil { // also if both happened
+		fmt.Fprintln(out)
+		return false, ctx.Err()
+	}
+	if a.err != nil && !errors.Is(a.err, io.EOF) {
+		return false, a.err
+	}
+	switch strings.ToLower(strings.TrimSpace(a.line)) {
 	case "y", "yes":
 		return true, nil
 	}
