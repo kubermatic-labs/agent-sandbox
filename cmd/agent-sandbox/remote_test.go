@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -37,10 +40,17 @@ func TestRemoteRunsCommands(t *testing.T) {
 	} {
 		t.Chdir(t.TempDir())
 		in := os.Stdin
+		// The end of the input would end the command, and this process.
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdin = pr
 		r := &recorder{}
 		var stderr bytes.Buffer
 		code := run([]string{"_remote", remoteWord(rest)}, &stderr, r.cmds())
 		os.Stdin = in
+		_ = pw.Close()
 		got := strings.Join(r.calls, ";")
 		if got != want || (code == 0) != (want != "") || len(r.runs) != 0 || r.trusts != 0 {
 			t.Errorf("%s: exit %d, calls %q, runs %v, trusts %d; want %q (stderr %q)", rest, code, got, r.runs, r.trusts, want, stderr.String())
@@ -91,4 +101,71 @@ func TestRemoteSessionSignalHelper(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond) // for the signals to arrive
 	os.Exit(code)
+}
+
+// A query ends with everything it started when its input ends, a change only
+// itself, so that its step is finished.
+func TestRemoteRunEndsWithItsInput(t *testing.T) {
+	for args, survives := range map[string]bool{`"status","--all","--json"`: false, `"logs","-n","dev","--tail","5"`: false, `"stop","-n","dev"`: true} {
+		cmd := exec.Command(os.Args[0], "-test.run=TestRemoteRunHelper")
+		cmd.Env = append(os.Environ(), "ASB_REMOTE_WORD="+remoteWord(`"op":"run","dir":"/","args":[`+args+`]`))
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		// The child holds stdout open until it ends.
+		lines := bufio.NewScanner(out)
+		child := 0
+		for child == 0 && lines.Scan() {
+			_, _ = fmt.Sscanf(lines.Text(), "child %d", &child)
+		}
+		if child == 0 {
+			t.Fatalf("%s: no child", args)
+		}
+		_ = in.Close()
+		if err := cmd.Wait(); err == nil {
+			t.Errorf("%s: the command was not ended", args)
+		}
+		alive := true
+		for range 20 { // init collects a child that ended
+			if alive = syscall.Kill(child, 0) == nil; !alive {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if alive != survives {
+			t.Errorf("%s: child alive %v, want %v", args, alive, survives)
+		}
+		if alive {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	}
+}
+
+func TestRemoteRunHelper(t *testing.T) {
+	word := os.Getenv("ASB_REMOTE_WORD")
+	if word == "" {
+		return
+	}
+	// The CLI's own handling differs per command; without any, a signal ends it.
+	hang := func() error {
+		child := exec.Command("sleep", "30")
+		if err := child.Start(); err != nil {
+			return err
+		}
+		fmt.Printf("child %d\n", child.Process.Pid)
+		return child.Wait()
+	}
+	os.Exit(run([]string{"_remote", word}, os.Stderr, commands{
+		status: func(context.Context, app.StatusOptions, io.Writer) error { return hang() },
+		logs:   func(context.Context, app.LogsOptions, io.Writer) error { return hang() },
+		stop:   func(context.Context, string, bool, io.Writer) error { return hang() },
+	}))
 }

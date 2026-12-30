@@ -380,7 +380,7 @@ invalid request ends with exit code 2 before the marker.
 
 | Operation | Does |
 |---|---|
-| `run` | One command of a fixed list that never asks: `version`, `status`, `worktree list`, `profiles` and `trust` with `--json`, `stop`, `logs`, `worktree rm`, `logout`, and `prune` as a dry run or with the ID of a plan. It gets no input |
+| `run` | One command of a fixed list that never asks: `version`, `status`, `worktree list`, `profiles` and `trust` with `--json`, `stop`, `logs`, `worktree rm`, `logout`, and `prune` as a dry run or with the ID of a plan. It reads no input, but ends when its input ends: `sshd` sends no signal to a command without a terminal. As in section 7, a query ends with its children, and a change finishes its step |
 | `task` | `build`, `init`, `trust` or `login` in the terminal; ends with the connection |
 | `start`, `attach` | A session in tmux. They exit with the session's exit code, or 0 after a detach |
 | `sessions`, `end`, `forget` | List the sessions, send SIGTERM to one's CLI, remove an ended one's record |

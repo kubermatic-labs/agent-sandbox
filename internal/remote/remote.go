@@ -86,6 +86,11 @@ func Main(ctx context.Context, argv []string, stdout, stderr io.Writer, execCLI 
 		if err != nil {
 			return fail(err)
 		}
+		stop, err := lifeline(os.Stdin, changes(r.Args))
+		if err != nil {
+			return fail(err)
+		}
+		defer stop()
 		os.Stdin = null
 		return execCLI(r.Args)
 	case "task":

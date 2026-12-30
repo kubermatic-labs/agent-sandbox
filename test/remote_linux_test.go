@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -95,6 +96,13 @@ func (h *remoteHost) op(op, id string, args ...string) string {
 	cmd := h.command(op, id, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	if op == "run" { // the command ends with its input
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		defer func() { _ = in.Close() }()
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		h.t.Errorf("%s %q: %v\n%s", op, args, err, stderr.String())
@@ -278,6 +286,35 @@ func TestRemoteTrust(t *testing.T) {
 	}
 }
 
+// testRemoteDisconnect: sshd sends no signal to a command without a terminal,
+// so a query has to notice itself that the client is gone.
+func testRemoteDisconnect(t *testing.T, h *remoteHost) {
+	t.Helper()
+	fake, pids := t.TempDir(), filepath.Join(t.TempDir(), "pids")
+	script := "#!/bin/sh\necho $$ >>'" + pids + "'\nexec sleep 60\n"
+	if err := os.WriteFile(filepath.Join(fake, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := h.command("run", "", "status", "--all", "--json")
+	cmd.Args[len(cmd.Args)-1] = "PATH='" + fake + "':$PATH " + cmd.Args[len(cmd.Args)-1]
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var podman []byte
+	h.wait("podman", func() bool { podman, _ = os.ReadFile(pids); return len(podman) > 0 })
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	h.wait("the end of podman", func() bool {
+		_, err := os.Stat("/proc/" + strings.TrimSpace(string(podman)))
+		return errors.Is(err, os.ErrNotExist)
+	})
+}
+
 // TestRemoteOverSSH does the same through an sshd of its own, with its own keys
 // and configuration, on a loopback port.
 func TestRemoteOverSSH(t *testing.T) {
@@ -357,4 +394,5 @@ func TestRemoteOverSSH(t *testing.T) {
 	})
 	t.Cleanup(func() { h.ssh = nil }) // sshd is gone when the project's cleanup runs
 	testRemoteSession(t, h)
+	testRemoteDisconnect(t, h)
 }
