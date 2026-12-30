@@ -1,11 +1,14 @@
 import { Button, ConfirmDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@kubermatic/ui-kit';
 import { useState } from 'react';
 
-import { stopSandbox, type Sandbox } from './api';
+import { stopSandbox, type HostRef, type Sandbox } from './api';
 import { CancelAction, CommandError, SandboxState, useAction } from './common';
-import { folderName, uptime, visible } from './text';
+import { folderName, on, uptime, visible } from './text';
 
 interface Props {
+  host: HostRef;
+  /** The host cannot be reached, so nothing can be done. */
+  disabled?: boolean;
   label: string;
   sandboxes: Sandbox[];
   /** The project's folder is gone, so no command works in it. */
@@ -17,7 +20,7 @@ interface Props {
 
 const GIT: Record<string, string> = { ro: 'Read-only', worktree: 'Worktree' };
 
-export function SandboxTable({ label, sandboxes, missing, refresh, onSession, onLogs }: Props) {
+export function SandboxTable({ host, disabled, label, sandboxes, missing, refresh, onSession, onLogs }: Props) {
   const [stopping, setStopping] = useState<Sandbox>();
   return (
     <>
@@ -45,17 +48,17 @@ export function SandboxTable({ label, sandboxes, missing, refresh, onSession, on
               <TableCell>
                 <div className="flex justify-end gap-2">
                   {!missing && (
-                    <Button size="sm" variant="outline" onClick={() => onSession(s)}>
+                    <Button size="sm" variant="outline" disabled={disabled} onClick={() => onSession(s)}>
                       Open session
                     </Button>
                   )}
                   {!missing && (
-                    <Button size="sm" variant="ghost" onClick={() => onLogs(s)}>
+                    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => onLogs(s)}>
                       Logs
                     </Button>
                   )}
                   {!missing && s.state === 'running' && (
-                    <Button size="sm" variant="ghost" onClick={() => setStopping(s)}>
+                    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setStopping(s)}>
                       Stop
                     </Button>
                   )}
@@ -65,19 +68,20 @@ export function SandboxTable({ label, sandboxes, missing, refresh, onSession, on
           ))}
         </TableBody>
       </Table>
-      <StopDialog sandbox={stopping} refresh={refresh} onClose={() => setStopping(undefined)} />
+      <StopDialog host={host} sandbox={stopping} refresh={refresh} onClose={() => setStopping(undefined)} />
     </>
   );
 }
 
 interface StopProps {
+  host: HostRef;
   sandbox?: Sandbox;
   refresh: () => Promise<unknown>;
   onClose: () => void;
 }
 
 /** Asks before it stops a sandbox. */
-export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
+export function StopDialog({ host, sandbox, refresh, onClose }: StopProps) {
   const { busy, error, run, cancel } = useAction();
   const count = sandbox?.sessions;
   return (
@@ -88,12 +92,12 @@ export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
         onOpenChange={(open) => !open && !busy && onClose()}
         onConfirm={() =>
           sandbox &&
-          void run(() => stopSandbox(sandbox.projectRoot, sandbox.name)).then(async () => {
+          void run(() => stopSandbox(host.id, sandbox.projectRoot, sandbox.name)).then(async () => {
             await refresh();
             onClose();
           })
         }
-        title={`Stop sandbox ${visible(sandbox?.name ?? '')} of ${visible(folderName(sandbox?.projectRoot ?? ''))}?`}
+        title={`Stop sandbox ${visible(sandbox?.name ?? '')} of ${visible(folderName(sandbox?.projectRoot ?? ''))}${on(host)}?`}
         description={
           count === 0
             ? 'It has no open sessions.'
@@ -105,7 +109,7 @@ export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
         tone="destructive"
         busy={busy}
       >
-        <CancelAction busy={busy} onCancel={cancel} />
+        <CancelAction busy={busy} host={host} onCancel={cancel} />
       </ConfirmDialog>
     </>
   );

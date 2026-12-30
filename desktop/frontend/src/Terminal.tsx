@@ -38,6 +38,7 @@ function xtermTheme(dark: boolean): ITheme {
 }
 
 interface Props {
+  host: string;
   task: Task;
   active: boolean;
   /** Faster drawing with the graphics card, which fails on some Linux setups (desktop spec 2.2). */
@@ -47,7 +48,7 @@ interface Props {
 }
 
 /** One interactive command. Everything it prints is untrusted: it sets no titles, opens no links and reaches no clipboard. */
-export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
+export function Terminal({ host, task, active, webgl, onStarted, onEnded }: Props) {
   const element = useRef<HTMLDivElement>(null);
   const xterm = useRef<{ term: XTerm; fit: FitAddon }>(undefined);
   const callbacks = useRef({ onStarted, onEnded });
@@ -91,7 +92,7 @@ export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
 
     // StrictMode mounts twice in development; only the second mount may start a session.
     const start = setTimeout(() => {
-      openTask(task, term.cols, term.rows).then(
+      openTask(host, task, term.cols, term.rows).then(
         (id) => {
           callbacks.current.onStarted(id);
           onTerminal(id, (event) => {
@@ -125,7 +126,7 @@ export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
       container.removeEventListener('paste', onPaste, true);
       term.dispose();
     };
-  }, [task]);
+  }, [host, task]);
 
   // The kit's provider sets the class on <html> after this component's effects,
   // and only then do the tokens have the new theme's values.

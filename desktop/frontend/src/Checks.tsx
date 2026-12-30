@@ -12,6 +12,7 @@ const STATE: Record<Check['state'], { tone: StatusTone; label: string }> = {
 
 const TITLE: Record<Check['id'], string> = {
   runtime: 'Container runtime', service: 'Container service', sandboxes: 'Sandboxes work for your user', image: 'Base image',
+  connection: 'Connection', cli: 'agent-sandbox CLI', tmux: 'Sessions go on without the app', lingering: 'Sessions go on after you log out',
 };
 
 function Row({ title, state, detail, children }: { title: string; state: Check['state']; detail: string; children?: React.ReactNode }) {
@@ -24,6 +25,45 @@ function Row({ title, state, detail, children }: { title: string; state: Check['
       <p className="text-muted-foreground text-sm break-words whitespace-pre-wrap">{detail.split('\n').map(visible).join('\n')}</p>
       {children}
     </li>
+  );
+}
+
+const COMMANDS: Partial<Record<Check['id'], { text: string; commands: string }>> = {
+  sandboxes: {
+    text: 'If podman 5.0 or newer is missing on the host, install it there and check again. It needs administrator rights:',
+    commands: 'sudo dnf install podman   # Fedora\nsudo apt install podman   # Debian, Ubuntu',
+  },
+  tmux: {
+    text: 'To let sessions go on, install tmux 3.3 or newer on the host. It needs administrator rights:',
+    commands: 'sudo dnf install tmux   # Fedora\nsudo apt install tmux   # Debian, Ubuntu',
+  },
+};
+
+/** The checks of a remote host. The app runs none of the commands it shows here (desktop spec 5.7). */
+export function RemoteChecks({ checks }: { checks: Check[] }) {
+  return (
+    <ul>
+      {checks.map((c) => {
+        const help = c.state === 'failed' || c.state === 'optional' ? COMMANDS[c.id] : undefined;
+        return (
+          <Row key={c.id} title={TITLE[c.id]} state={c.state} detail={c.detail}>
+            {help && (
+              <>
+                <p className="text-sm">{help.text}</p>
+                <CodeBlock copyable>{help.commands}</CodeBlock>
+              </>
+            )}
+            {c.fix && (
+              <>
+                <p className="text-sm">Run this on the host. It needs administrator rights:</p>
+                <CodeBlock copyable>{c.fix}</CodeBlock>
+              </>
+            )}
+            {c.state === 'optional' && c.id === 'image' && <p className="text-sm">To build it now, open a project and choose “Build images”.</p>}
+          </Row>
+        );
+      })}
+    </ul>
   );
 }
 

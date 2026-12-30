@@ -1,3 +1,5 @@
+import type { HostRef } from './api';
+
 /**
  * Makes control and bidirectional characters visible. Paths, names and
  * reasons can come from an agent, and must not hide or reorder what is shown.
@@ -21,4 +23,9 @@ export function uptime(startedAt: string | null, now: number): string {
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} d ${hours % 24} h`;
+}
+
+/** ' on NAME' for a remote host, '' for this computer. */
+export function on(host: HostRef): string {
+  return host.name && ` on ${visible(host.name)}`;
 }

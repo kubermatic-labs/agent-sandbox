@@ -66,7 +66,7 @@ test('stops a sandbox only after confirmation, and shows why it failed', async (
   expect(api.stopSandbox).not.toHaveBeenCalled();
   api.stopSandbox.mockRejectedValueOnce('podman is not running');
   await click('Stop sandbox');
-  expect(api.stopSandbox).toHaveBeenCalledWith('/src/blog', 'default');
+  expect(api.stopSandbox).toHaveBeenCalledWith('local', '/src/blog', 'default');
   expect(await screen.findByText('podman is not running')).toBeInTheDocument();
 });
 
@@ -115,7 +115,7 @@ test('opens a picked project and forgets one', async () => {
   api.getStatus.mockImplementation(async () => all);
   await start();
   await user.click((await region('new')).getByRole('button', { name: 'Remove from list' }));
-  expect(api.forgetProject).toHaveBeenCalledWith('/src/new');
+  expect(api.forgetProject).toHaveBeenCalledWith('local', '/src/new');
   api.pickProject.mockResolvedValueOnce('/src/new');
   await click('Open project');
   expect(await screen.findByRole('heading', { name: 'new' })).toBeVisible();
@@ -170,7 +170,7 @@ test('removing a worktree with changes needs its name', async () => {
   expect(dialog.getByRole('button', { name: 'Remove worktree' })).toBeDisabled();
   await user.type(dialog.getByRole('textbox'), 'dev');
   await user.click(dialog.getByRole('button', { name: 'Remove worktree' }));
-  expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
+  expect(api.removeWorktree).toHaveBeenCalledWith('local', '/src/shop', 'dev', true, false);
   await click('Cancel now');
   expect(call.cancel).toHaveBeenCalled();
   expect(await screen.findByText(/You cancelled it/)).toBeVisible();
@@ -190,12 +190,12 @@ test('a running worktree counts as changed, since its agent may have written sin
 
 test('a choice in the tray menu asks first', async () => {
   await start();
-  const choose = (action: 'open' | 'stop', name = 'default') => act(() => api.onTray.mock.lastCall![0]({ action, root: '/src/blog', name }));
+  const choose = (action: 'open' | 'stop', name = 'default') => act(() => api.onTray.mock.lastCall![0]({ action, host: 'local', root: '/src/blog', name }));
   choose('stop', 'gone meanwhile');
   expect(screen.queryByRole('alertdialog')).toBeNull();
   choose('stop');
   await click('Stop sandbox');
-  expect(api.stopSandbox).toHaveBeenCalledWith('/src/blog', 'default');
+  expect(api.stopSandbox).toHaveBeenCalledWith('local', '/src/blog', 'default');
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   choose('open');
   await click('Open session');
@@ -207,7 +207,7 @@ test('shows a log as text, and an error', async () => {
   api.logs.mockResolvedValueOnce(`rules loaded\ndenied ${HOSTILE}\n`);
   await user.click((await region('blog')).getByRole('button', { name: 'Logs' }));
   expect(await screen.findByText(/rules loaded/)).toHaveTextContent(`denied ${HOSTILE_SHOWN}`);
-  expect(api.logs).toHaveBeenCalledWith('/src/blog', 'default');
+  expect(api.logs).toHaveBeenCalledWith('local', '/src/blog', 'default');
   await expectAccessible();
   api.logs.mockRejectedValueOnce('no sandbox default');
   await click('Refresh');
@@ -275,7 +275,7 @@ test('shows what a session left behind, outside its terminal', async () => {
   expect(screen.queryByText(/New findings/)).toBeNull();
   await click('Stop sandbox');
   await waitFor(() => expect(screen.queryByText(/still busy/)).toBeNull());
-  expect(api.stopSandbox).toHaveBeenCalledWith('/src/shop', 'default');
+  expect(api.stopSandbox).toHaveBeenCalledWith('local', '/src/shop', 'default');
 });
 
 test('judges an ended session by a status read after it ended', async () => {
@@ -316,12 +316,12 @@ test('lists credentials without values, logs in in a terminal and logs out', asy
   expect(api.logout).not.toHaveBeenCalled();
   api.logout.mockRejectedValueOnce('the keychain is locked');
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Log out' }));
-  expect(api.logout).toHaveBeenCalledWith('team');
+  expect(api.logout).toHaveBeenCalledWith('local', 'team');
   expect(await screen.findByText('the keychain is locked')).toBeInTheDocument();
 });
 
 test('removes only what it listed, after the project name is typed', async () => {
-  const plan = await api.planPrune({} as PruneOptions);
+  const plan = await api.planPrune('local', {} as PruneOptions);
   plan.remove.forEach((i) => (i.projectRoot = '/src/shop'));
   api.planPrune.mockResolvedValueOnce(plan);
   await start();
@@ -331,7 +331,7 @@ test('removes only what it listed, after the project name is typed', async () =>
   await expectAccessible();
   await click('Show what would be removed');
   const options = { scope: 'project', root: '/src/shop', containers: true, volumes: true, images: false, state: true, base: false, force: false };
-  expect(api.planPrune).toHaveBeenLastCalledWith(options);
+  expect(api.planPrune).toHaveBeenLastCalledWith('local', options);
   expect(await screen.findByText('Agent history')).toBeVisible();
   expect(screen.getByText(/worktrees are never pruned/)).toBeVisible();
   await expectAccessible();
@@ -345,7 +345,7 @@ test('removes only what it listed, after the project name is typed', async () =>
   api.prune.mockRejectedValueOnce('nothing removed: what would be removed has changed');
   api.planPrune.mockResolvedValueOnce({ planId: 'NEW', remove: [{ ...plan.remove[0]!, name: 'other', stop: true }], keep: [], unknownProjects: ['old-1'] });
   await user.click(dialog.getByRole('button', { name: 'Remove' }));
-  expect(api.prune).toHaveBeenCalledWith(options, 'PLAN-ID');
+  expect(api.prune).toHaveBeenCalledWith('local', options, 'PLAN-ID');
   expect(await screen.findByText(/has changed/)).toBeInTheDocument();
   expect(await screen.findByText('other')).toBeInTheDocument();
   expect(screen.getByText(/old-1 was never recorded/)).toBeInTheDocument();
@@ -355,7 +355,7 @@ test('removes only what it listed, after the project name is typed', async () =>
   expect(await screen.findByText(/1 running sandbox is stopped/)).toBeInTheDocument();
   api.planPrune.mockResolvedValueOnce({ planId: 'NONE', remove: [], keep: [], unknownProjects: [] });
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
-  expect(api.prune).toHaveBeenLastCalledWith(options, 'NEW');
+  expect(api.prune).toHaveBeenLastCalledWith('local', options, 'NEW');
   expect(await screen.findByText('Removed 1 item.')).toBeInTheDocument();
 });
 
@@ -366,7 +366,7 @@ test('a list for other options is dropped', async () => {
   api.planPrune.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
   await click('Show what would be removed');
   await user.click(await screen.findByRole('checkbox', { name: /Volumes/ }));
-  await act(async () => finish(await api.planPrune({} as PruneOptions)));
+  await act(async () => finish(await api.planPrune('local', {} as PruneOptions)));
   expect(screen.queryByText('Agent history')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 });
@@ -402,7 +402,7 @@ test('guides through the setup without running anything by itself', async () => 
   render(<App />);
   expect(await screen.findByText('agent-sandbox was not found in your PATH')).toBeVisible();
   expect(screen.getByText('brew install container')).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull(); // nothing works without the CLI
+  expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull(); // without the CLI, only remote hosts work
   expect(terminals).toHaveLength(0);
   await expectAccessible();
   await click(/download page/);

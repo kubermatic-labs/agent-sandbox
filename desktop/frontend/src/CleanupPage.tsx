@@ -3,9 +3,9 @@ import {
 } from '@kubermatic/ui-kit';
 import { useRef, useState } from 'react';
 
-import { planPrune, prune, type Project, type PruneItem, type PruneOptions, type PrunePlan } from './api';
-import { CancelAction, Choice, CommandError, useAction } from './common';
-import { folderName, visible } from './text';
+import { planPrune, prune, type HostRef, type Project, type PruneItem, type PruneOptions, type PrunePlan } from './api';
+import { CancelAction, Choice, CommandError, HostChoice, useAction } from './common';
+import { folderName, on, visible } from './text';
 
 const KIND: Record<string, string> = {
   container: 'Sandbox', network: 'Network', staged: 'Copied files', volume: 'Volume', image: 'Image', trust: 'Approval', findings: 'Findings', worktrees: 'Worktrees',
@@ -22,6 +22,12 @@ const owner = (i: PruneItem) => (i.projectRoot ? visible(i.projectRoot) : i.proj
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 interface Props {
+  host: HostRef;
+  /** To choose another host from; only this one if there are no others. */
+  hosts: HostRef[];
+  onHost: (host: HostRef) => void;
+  /** The host cannot be reached, so nothing can be done. */
+  disabled: boolean;
   projects: Project[];
   /** A project to start with. */
   root?: string;
@@ -29,7 +35,7 @@ interface Props {
 }
 
 /** Shows what would be removed, then removes exactly that (desktop spec 4.3). */
-export function CleanupPage({ projects, root, refresh }: Props) {
+export function CleanupPage({ host, hosts, onHost, disabled, projects, root, refresh }: Props) {
   const existing = projects.filter((p) => !p.missing);
   const [options, setOptions] = useState<PruneOptions>({
     scope: root ? 'project' : 'orphaned', root: root ?? existing[0]?.root ?? '',
@@ -51,13 +57,13 @@ export function CleanupPage({ projects, root, refresh }: Props) {
   const list = () => {
     const mine = ++latest.current;
     return listing.run(async () => {
-      const p = await planPrune(options);
+      const p = await planPrune(host.id, options);
       if (mine === latest.current) setPlan(p);
     });
   };
   const remove = async () => {
     if (!plan) return;
-    const ok = await removal.run(() => prune(options, plan.planId));
+    const ok = await removal.run(() => prune(host.id, options, plan.planId));
     setDone(ok ? `Removed ${count(plan.remove.length, 'item')}.` : undefined);
     // After a failure too: something may be gone, or the plan has changed.
     await Promise.all([list(), refresh()]);
@@ -75,6 +81,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
       <Section title="What to clean up">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-4">
+            <HostChoice host={host} hosts={hosts} onHost={onHost} />
             <Choice
               label="Projects"
               value={options.scope}
@@ -115,7 +122,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
               Also the base images, which all projects share
             </label>
           </div>
-          <Button className="self-start" disabled={busy || !KINDS.some((k) => options[k.key])} onClick={() => void list()}>
+          <Button className="self-start" disabled={busy || disabled || !KINDS.some((k) => options[k.key])} onClick={() => void list()}>
             {listing.busy ? 'Listing…' : 'Show what would be removed'}
           </Button>
         </div>
@@ -128,7 +135,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
         <Section
           title={`${count(plan.remove.length, 'item')} to remove`}
           actions={
-            <Button variant="destructive" disabled={busy} onClick={() => setAsking(true)}>
+            <Button variant="destructive" disabled={busy || disabled} onClick={() => setAsking(true)}>
               Remove
             </Button>
           }
@@ -151,7 +158,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
         open={asking}
         onOpenChange={(open) => !open && !busy && setAsking(false)}
         onConfirm={() => void remove()}
-        title={`Remove ${count(plan?.remove.length ?? 0, 'item')}?`}
+        title={`Remove ${count(plan?.remove.length ?? 0, 'item')}${on(host)}?`}
         description={
           <>
             {homes.length > 0 && `The agents' settings, sessions and history of ${count(homes.length, 'project')} are lost. `}
@@ -164,7 +171,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
         busy={busy}
         verification={homes.length ? { value: only, label: `Type ${only} to confirm` } : undefined}
       >
-        <CancelAction busy={removal.busy} onCancel={removal.cancel} />
+        <CancelAction busy={removal.busy} host={host} onCancel={removal.cancel} />
       </ConfirmDialog>
     </div>
   );

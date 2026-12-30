@@ -1,7 +1,7 @@
 import { Button, ConfirmDialog, PageHeader, Section } from '@kubermatic/ui-kit';
 import { useEffect, useState } from 'react';
 
-import { onQuit, quit, type Check, type Info, type Settings, type Task } from './api';
+import { LOCAL, onQuit, quit, type Check, type Info, type Settings, type Task } from './api';
 import { Checks } from './Checks';
 import { CLIPath } from './CLIPath';
 import { Terminal } from './Terminal';
@@ -43,18 +43,16 @@ export function SetupPage({ info, checks, onCheck, onSave, onContinue }: Props) 
       {starting > 0 && (
         <Section title="Starting the container service">
           <div className="h-64 rounded border p-2">
-            <Terminal key={starting} task={SERVICE} active webgl={false} onStarted={() => {}} onEnded={() => void check()} />
+            <Terminal key={starting} host={LOCAL} task={SERVICE} active webgl={false} onStarted={() => {}} onEnded={() => void check()} />
           </div>
         </Section>
       )}
       <Section title="CLI">
         <CLIPath settings={info.settings} onSave={onSave} />
       </Section>
-      {!info.problem && (
-        <Button variant="ghost" className="self-end" onClick={onContinue}>
-          Continue anyway
-        </Button>
-      )}
+      <Button variant="ghost" className="self-end" onClick={onContinue}>
+        {info.problem ? 'Only use remote hosts' : 'Continue anyway'}
+      </Button>
       <ConfirmDialog
         open={quitting}
         onOpenChange={setQuitting}

@@ -1,6 +1,6 @@
 import { Button, Checkbox, PageHeader, Section } from '@kubermatic/ui-kit';
 
-import { setupChecks, type Info, type Settings, type Task } from './api';
+import { LOCAL, setupChecks, type Info, type Settings, type Task } from './api';
 import { Checks } from './Checks';
 import { CLIPath } from './CLIPath';
 import { Choice, CommandError, useAction, useLoad } from './common';
@@ -13,10 +13,12 @@ interface Props {
   onTask: (task: Task) => void;
 }
 
+const localChecks = () => setupChecks(LOCAL);
+
 export function SettingsPage({ info, busy, onSave, onTask }: Props) {
   const { settings } = info;
   const saving = useAction();
-  const checks = useLoad(setupChecks);
+  const checks = useLoad(localChecks);
   const change = (c: Partial<Settings>) => void saving.run(() => onSave({ ...settings, ...c }));
   return (
     <div className="flex flex-col gap-4">

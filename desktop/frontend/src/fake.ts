@@ -17,17 +17,24 @@ export function overview(): API.Overview {
     ],
     sandboxes,
     findings: findings.map((f: API.Finding) => ({ ...f, projectRoot: roots[f.projectId] })),
+    sessions: [],
   };
 }
 
 export const HOSTILE = '<img src=x onerror=alert(1)>\u202egnp.exe\u001b[2J';
 export const HOSTILE_SHOWN = '<img src=x onerror=alert(1)>\\u{202e}gnp.exe\\u{1b}[2J';
 
+const { HERE, LOCAL, errorKind, newSessionID } = await vi.importActual<typeof API>('./api');
+
 const settings: API.Settings = { cliPath: '', theme: 'system', renderer: 'dom', tray: true };
 
 /** Stands in for the whole backend. Tests replace single calls with vi.mocked. */
 export const api = {
-  message: String,
+  HERE,
+  LOCAL,
+  errorKind,
+  newSessionID,
+  message: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   connect: vi.fn<typeof API.connect>(async () => ({ platform: 'linux', settings, cli: { path: '/usr/bin/agent-sandbox', version: 'v1.2.3', others: [] }, problem: '' })),
   saveSettings: vi.fn<typeof API.saveSettings>(async () => {}),
   setupChecks: vi.fn<typeof API.setupChecks>(async () => [
@@ -37,6 +44,18 @@ export const api = {
   ]),
   openContainerReleases: vi.fn<typeof API.openContainerReleases>(async () => {}),
   getStatus: vi.fn<typeof API.getStatus>(async () => overview()),
+  hosts: vi.fn<typeof API.hosts>(async () => []),
+  addHost: vi.fn<typeof API.addHost>(async () => ''),
+  removeHost: vi.fn<typeof API.removeHost>(async () => {}),
+  connectHost: vi.fn<typeof API.connectHost>(async () => {}),
+  disconnectHost: vi.fn<typeof API.disconnectHost>(async () => {}),
+  hostCapabilities: vi.fn<typeof API.hostCapabilities>(async () => ({ tmux: '3.4', userServices: true, lingering: true })),
+  folders: vi.fn<typeof API.folders>(async () => ({ dir: '/home/jane', parent: '/home', dirs: ['.config', 'src'], truncated: false })),
+  openFolder: vi.fn<typeof API.openFolder>(async (_, dir) => dir),
+  endSession: vi.fn<typeof API.endSession>(async () => {}),
+  forgetSession: vi.fn<typeof API.forgetSession>(async () => {}),
+  installScript: vi.fn<typeof API.installScript>(async () => 'curl --fail …\nsha256sum -c'),
+  installCLI: vi.fn<typeof API.installCLI>(async () => ''),
   stopSandbox: vi.fn<typeof API.stopSandbox>(async () => {}),
   logs: vi.fn<typeof API.logs>(async () => ''),
   pickProject: vi.fn<typeof API.pickProject>(async () => ''),
