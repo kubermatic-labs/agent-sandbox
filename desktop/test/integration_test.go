@@ -112,6 +112,11 @@ func TestSession(t *testing.T) {
 	if sb := find(); sb == nil || sb.State != "running" || sb.Sessions == nil || *sb.Sessions == 0 || sb.Stale {
 		t.Errorf("while the session runs: %+v", sb)
 	}
+	// A command still running when the user closes the session must end too.
+	if err := s.m.Write(id, []byte("echo busy $((1+1)); sleep 600\r")); err != nil {
+		t.Fatal(err)
+	}
+	s.waitFor(t, "busy 2")
 	if err := s.m.Close(id); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +124,9 @@ func TestSession(t *testing.T) {
 	case <-s.exit:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the session did not end")
+	}
+	if sb := find(); sb == nil || sb.State != "running" || sb.Sessions == nil || *sb.Sessions != 0 {
+		t.Errorf("after closing the session: %+v", sb)
 	}
 	if err := c.Stop(ctx, root, "app"); err != nil {
 		t.Error(err)
