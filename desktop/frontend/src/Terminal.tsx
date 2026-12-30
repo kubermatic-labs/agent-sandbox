@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from 'react';
 
 import { ackTerminal, message, onTerminal, openTask, resizeTerminal, writeTerminal, type Task } from './api';
 
-// Fixed per theme, chosen to stay readable on the kit's backgrounds.
+// Fixed per theme, chosen to stay readable on the kit's backgrounds. The kit has no tokens for them (desktop spec 2.4).
+/* eslint-disable kubermatic/no-color-literals */
 const LIGHT: ITheme = {
   black: '#24292f', red: '#b3261e', green: '#1a6e35', yellow: '#7d5200', blue: '#0b57a8', magenta: '#7c3aa8', cyan: '#0f6674', white: '#57606a',
   brightBlack: '#57606a', brightRed: '#8f1d17', brightGreen: '#135427', brightYellow: '#633f00', brightBlue: '#08437f', brightMagenta: '#602a85', brightCyan: '#0b4d58', brightWhite: '#24292f',
@@ -15,6 +16,7 @@ const DARK: ITheme = {
   black: '#8b949e', red: '#ff8f88', green: '#7ee29a', yellow: '#f2c14e', blue: '#84c0ff', magenta: '#d8a8ff', cyan: '#76dbe8', white: '#e6edf3',
   brightBlack: '#a5aeb8', brightRed: '#ffb3ae', brightGreen: '#a7f0bb', brightYellow: '#ffd97a', brightBlue: '#aed6ff', brightMagenta: '#e8caff', brightCyan: '#a5ebf4', brightWhite: '#ffffff',
 };
+/* eslint-enable kubermatic/no-color-literals */
 
 /** xterm.js cannot parse every CSS colour, so the canvas resolves the kit's tokens. */
 function token(name: string): string {
@@ -22,7 +24,7 @@ function token(name: string): string {
   context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(name);
   context.fillRect(0, 0, 1, 1);
   const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-  return `rgb(${r}, ${g}, ${b})`;
+  return `rgb(${r}, ${g}, ${b})`; // eslint-disable-line kubermatic/no-color-literals -- it is the token's own colour
 }
 
 function xtermTheme(dark: boolean): ITheme {

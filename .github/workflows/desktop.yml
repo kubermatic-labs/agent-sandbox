@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: desktop/frontend/package-lock.json
+          cache-dependency-path: desktop/*/package-lock.json
       - name: Install GTK and WebKitGTK
         if: runner.os == 'Linux'
         run: |
