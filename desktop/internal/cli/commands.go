@@ -33,13 +33,12 @@ func (c *Client) ProjectStatus(ctx context.Context, dir string) (Status, error) 
 }
 
 // Stop stops one sandbox and ends its sessions. Like every command that
-// changes something, it has no timeout of its own.
+// changes something, it has no timeout of its own, but ctx can cancel it.
 func (c *Client) Stop(ctx context.Context, root, name string) error {
 	if err := c.check(root, name); err != nil {
 		return err
 	}
-	_, err := c.run(ctx, root, "stop", "-n", name)
-	return err
+	return c.change(ctx, root, "stop", "-n", name)
 }
 
 // logLines is how much of a log the app shows.
@@ -52,7 +51,7 @@ func (c *Client) Logs(ctx context.Context, root, name string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
-	b, err := c.run(ctx, root, "logs", "-n", name, "--tail", logLines)
+	b, err := c.read(ctx, root, "logs", "-n", name, "--tail", logLines)
 	return string(b), err
 }
 
@@ -91,8 +90,7 @@ func (c *Client) RemoveWorktree(ctx context.Context, root, name string, force, b
 	if branch {
 		args = append(args, "--delete-branch")
 	}
-	_, err := c.run(ctx, root, args...)
-	return err
+	return c.change(ctx, root, args...)
 }
 
 // TrustState returns trusted, untrusted or absent. It never approves anything.
@@ -133,8 +131,7 @@ func (c *Client) Logout(ctx context.Context, name string) error {
 	if err := checkName("profile", name); err != nil {
 		return err
 	}
-	_, err := c.run(ctx, os.TempDir(), "logout", name)
-	return err
+	return c.change(ctx, os.TempDir(), "logout", name)
 }
 
 // Presets are the CLI's login presets; "" asks for variable names too.

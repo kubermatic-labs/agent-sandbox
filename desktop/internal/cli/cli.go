@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +23,9 @@ const JSONVersion = 1
 
 // queryTimeout bounds commands that only read state (desktop spec 7).
 const queryTimeout = 15 * time.Second
+
+// endTimeout is how long a cancelled command may take to end by itself.
+const endTimeout = 3 * time.Second
 
 // keychainTimeout leaves the user time to unlock the keychain.
 const keychainTimeout = 2 * time.Minute
@@ -182,7 +186,7 @@ func (c *Client) queryAt(ctx context.Context, dir string, out any, args ...strin
 func (c *Client) queryFor(ctx context.Context, timeout time.Duration, dir string, out any, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	b, err := c.run(ctx, dir, args...)
+	b, err := c.read(ctx, dir, args...)
 	if err != nil {
 		return err
 	}
@@ -206,21 +210,45 @@ func (c *Client) query(ctx context.Context, out any, args ...string) error {
 	return c.queryAt(ctx, os.TempDir(), out, args...)
 }
 
-func (c *Client) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+// read runs a command that changes nothing. When ctx ends, so do the CLI and
+// everything it started: it gets SIGTERM, on which it ends the engine's
+// commands, and SIGKILL if it hangs.
+func (c *Client) read(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	b, pid, err := c.run(ctx, dir, func(p *os.Process) error { return syscall.Kill(-p.Pid, syscall.SIGTERM) }, args...)
+	if ctx.Err() != nil && pid > 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL) // what ignored SIGTERM, if anything
+	}
+	return b, err
+}
+
+// change runs a command that changes something. When ctx ends, only the CLI
+// gets SIGTERM and starts no further step; the engine or git command under way
+// is finished, not cut off.
+func (c *Client) change(ctx context.Context, dir string, args ...string) error {
+	_, _, err := c.run(ctx, dir, func(p *os.Process) error { return p.Signal(syscall.SIGTERM) }, args...)
+	return err
+}
+
+func (c *Client) run(ctx context.Context, dir string, end func(*os.Process) error, args ...string) (out []byte, pid int, err error) {
 	cmd := exec.CommandContext(ctx, c.Path, args...)
 	cmd.Dir, cmd.Env = dir, append(slices.Clone(c.Env), "PWD="+dir)
-	cmd.WaitDelay = time.Second // an engine child may hold the pipes open
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return end(cmd.Process) }
+	cmd.WaitDelay = endTimeout
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
+	if cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	if err == nil {
+		return stdout.Bytes(), pid, nil
+	}
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("agent-sandbox %s: %w", args[0], ctx.Err())
+		return nil, pid, fmt.Errorf("agent-sandbox %s: %w", args[0], ctx.Err())
 	}
-	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("agent-sandbox %s: %s", args[0], msg)
-		}
-		return nil, fmt.Errorf("agent-sandbox %s: %w", args[0], err)
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return nil, pid, fmt.Errorf("agent-sandbox %s: %s", args[0], msg)
 	}
-	return stdout.Bytes(), nil
+	return nil, pid, fmt.Errorf("agent-sandbox %s: %w", args[0], err)
 }

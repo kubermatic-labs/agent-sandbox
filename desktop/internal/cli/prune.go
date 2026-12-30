@@ -105,6 +105,5 @@ func (c *Client) Prune(ctx context.Context, o PruneOptions, planID string) error
 	if err != nil {
 		return err
 	}
-	_, err = c.run(ctx, dir, append(args, "--yes", "--expect-plan", planID)...)
-	return err
+	return c.change(ctx, dir, append(args, "--yes", "--expect-plan", planID)...)
 }

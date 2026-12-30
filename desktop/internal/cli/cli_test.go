@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -131,6 +133,52 @@ func TestQueryEndsWithContext(t *testing.T) {
 	_, err := fakeCLI(t, "sleep 20").Status(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) > 5*time.Second {
 		t.Errorf("%v after %s", err, time.Since(begin))
+	}
+}
+
+// waitGone fails if the process whose ID is in file does not end soon.
+func waitGone(t *testing.T, file string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Errorf("process %d is still running", pid)
+}
+
+func TestTimeoutEndsChildrenToo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	child := filepath.Join(t.TempDir(), "child")
+	c := fakeCLI(t, `sleep 30 & echo $! > `+child+`; wait`)
+	if _, err := c.Status(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+	waitGone(t, child)
+}
+
+func TestCancelledChangeFinishesItsStep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := filepath.Join(t.TempDir(), "done")
+	c := fakeCLI(t, `(sleep 1; echo first >> `+done+`) >/dev/null 2>&1 & wait; echo second >> `+done)
+	if err := c.Stop(ctx, t.TempDir(), "dev"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if b, _ := os.ReadFile(done); string(b) != "first\n" {
+		t.Errorf("%q", b)
 	}
 }
 
