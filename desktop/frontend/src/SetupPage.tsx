@@ -1,7 +1,7 @@
-import { Button, PageHeader, Section } from '@kubermatic/ui-kit';
-import { useState } from 'react';
+import { Button, ConfirmDialog, PageHeader, Section } from '@kubermatic/ui-kit';
+import { useEffect, useState } from 'react';
 
-import type { Check, Info, Settings, Task } from './api';
+import { onQuit, quit, type Check, type Info, type Settings, type Task } from './api';
 import { Checks } from './Checks';
 import { CLIPath } from './CLIPath';
 import { Terminal } from './Terminal';
@@ -20,6 +20,8 @@ interface Props {
 export function SetupPage({ info, checks, onCheck, onSave, onContinue }: Props) {
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(0);
+  const [quitting, setQuitting] = useState(false);
+  useEffect(() => onQuit(() => setQuitting(true)), []);
   const check = async () => {
     setChecking(true);
     await onCheck();
@@ -53,6 +55,15 @@ export function SetupPage({ info, checks, onCheck, onSave, onContinue }: Props) 
           Continue anyway
         </Button>
       )}
+      <ConfirmDialog
+        open={quitting}
+        onOpenChange={setQuitting}
+        onConfirm={() => void quit(false)}
+        title="Quit while the container service starts?"
+        description="The command that starts it is stopped before it is done."
+        confirmLabel="Quit"
+        tone="destructive"
+      />
     </main>
   );
 }

@@ -441,7 +441,7 @@ func (a *App) CloseTask(id string) error { return a.terms.Close(id) }
 // does not wait for them, so their scans may not finish.
 func (a *App) Quit(force bool) {
 	a.mu.Lock()
-	a.quitting, a.force = true, force
+	a.quitting, a.force = true, a.force || force // a normal quit does not take back a forced one
 	a.mu.Unlock()
 	a.ui.Quit()
 }

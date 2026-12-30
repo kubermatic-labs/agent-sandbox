@@ -269,6 +269,7 @@ func TestForcedQuitDoesNotWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Quit(true)
+	a.Quit(false) // the last session ended meanwhile
 	begin := time.Now()
 	if err := a.ServiceShutdown(); err == nil || time.Since(begin) > 2*time.Second {
 		t.Errorf("%v after %s", err, time.Since(begin))

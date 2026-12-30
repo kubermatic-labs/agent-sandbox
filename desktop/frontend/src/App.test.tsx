@@ -150,6 +150,18 @@ test('removing a worktree with changes needs its name', async () => {
   expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
 });
 
+test('a running worktree counts as changed, since its agent may have written since it was listed', async () => {
+  api.worktrees.mockResolvedValueOnce([{ name: 'busy', branch: 'asb/busy', ahead: null, dirty: false, running: true, path: '/w/busy' }]);
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'Details' }));
+  const row = (await screen.findByText('asb/busy')).closest('tr')!;
+  await user.click(within(row).getByRole('button', { name: 'Remove' }));
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(dialog.getByText(/uncommitted changes are lost/)).toBeInTheDocument();
+  expect(dialog.getByText(/any commits that are only on it/)).toBeInTheDocument();
+  expect(dialog.getByRole('button', { name: 'Remove worktree' })).toBeDisabled();
+});
+
 test('a choice in the tray menu asks first', async () => {
   await start();
   const choose = (action: 'open' | 'stop', name = 'default') => act(() => api.onTray.mock.lastCall![0]({ action, root: '/src/blog', name }));
@@ -238,6 +250,23 @@ test('shows what a session left behind, outside its terminal', async () => {
   await click('Stop sandbox');
   await waitFor(() => expect(screen.queryByText(/still busy/)).toBeNull());
   expect(api.stopSandbox).toHaveBeenCalledWith('/src/shop', 'default');
+});
+
+test('judges an ended session by a status read after it ended', async () => {
+  await openSession();
+  // A poll is under way when the session ends, and still counts its processes.
+  let answer!: (o: ReturnType<typeof overview>) => void;
+  api.getStatus.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  const after = overview();
+  after.sandboxes.forEach((s) => (s.sessions = 0));
+  api.getStatus.mockImplementation(async () => after);
+  act(() => void window.dispatchEvent(new Event('focus')));
+  const calls = api.getStatus.mock.calls.length;
+  act(() => terminals[0]!.onEnded({ code: 0 }));
+  await act(async () => answer(overview()));
+  await waitFor(() => expect(api.getStatus.mock.calls.length).toBeGreaterThan(calls));
+  expect(await screen.findByText('Finished')).toBeVisible();
+  expect(screen.queryByText(/still busy/)).toBeNull();
 });
 
 test('lists credentials without values, logs in in a terminal and logs out', async () => {
@@ -356,6 +385,17 @@ test('guides through the setup without running anything by itself', async () => 
   await waitFor(() => expect(terminals[0]!.task.kind).toBe('service'));
   act(() => terminals[0]!.onEnded({ code: 0 })); // checks again, and all is well
   expect(await screen.findByRole('heading', { name: 'Sandboxes' })).toBeVisible();
+});
+
+test('can quit from the setup page while the service starts', async () => {
+  api.setupChecks.mockResolvedValueOnce([{ id: 'service', state: 'failed', detail: 'not running', fix: '' }]);
+  render(<App />);
+  await click('Start the service');
+  await waitFor(() => expect(terminals).toHaveLength(1));
+  act(() => api.onQuit.mock.calls.at(-1)![0]());
+  expect(api.quit).not.toHaveBeenCalled();
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Quit' }));
+  expect(api.quit).toHaveBeenCalledWith(false);
 });
 
 test('continues without a runtime if the user wants to', async () => {

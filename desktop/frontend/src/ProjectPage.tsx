@@ -58,8 +58,9 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
   const sandboxes = status?.sandboxes.filter((s) => s.projectRoot === root) ?? [];
   const known = trust.data ? TRUST[trust.data] : undefined;
   // Without --force the CLI refuses these; unknown counts as losing something.
-  const discards = removing?.dirty !== false;
+  // --force also discards what a running agent wrote since the list was made.
   const stops = removing?.running !== false;
+  const discards = stops || removing?.dirty !== false;
 
   return (
     <DetailPage
@@ -193,7 +194,7 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
         onOpenChange={(open) => !open && !removal.busy && setRemoving(undefined)}
         onConfirm={() =>
           removing &&
-          void removal.run(() => removeWorktree(root, removing.name, discards || stops, branch)).then(async () => {
+          void removal.run(() => removeWorktree(root, removing.name, discards, branch)).then(async () => {
             await Promise.all([refresh(), trees.reload()]);
             setRemoving(undefined);
           })
@@ -203,7 +204,7 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
           <>
             {discards && 'Its uncommitted changes are lost. '}
             {stops && 'Its sandbox is stopped, which ends its sessions. '}
-            {!discards && !stops && 'It has no uncommitted changes. '}
+            {!discards && 'It has no uncommitted changes. '}
             {!branch && `Its commits stay on branch ${visible(removing?.branch ?? '')}.`}
           </>
         }
@@ -214,7 +215,10 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
       >
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={branch} onCheckedChange={(on) => setBranch(on === true)} />
-          Also delete the branch{removing?.ahead ? ` and its ${removing.ahead} new ${removing.ahead === 1 ? 'commit' : 'commits'}` : ''}
+          Also delete the branch
+          {stops || removing?.ahead == null
+            ? ' and any commits that are only on it'
+            : removing.ahead > 0 && ` and its ${removing.ahead} new ${removing.ahead === 1 ? 'commit' : 'commits'}`}
         </label>
       </ConfirmDialog>
     </DetailPage>
