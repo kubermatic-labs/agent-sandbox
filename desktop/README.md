@@ -35,7 +35,11 @@ with WebKitGTK 2.54, X11 on a virtual screen, software rendering and a stand-in 
 | Four sessions printing at once | A dialog opens in about 0.5 seconds |
 | Quit with four busy sessions | All four end and finish their scan |
 | Network ports | The app opens none |
-| First dialog after the start | Takes about 3.4 seconds, later ones 0.3. The cause is not known yet. |
+| First dialog | About 3 seconds the first time the app ever runs, 0.3 seconds after a restart |
+
+The slow first dialog is not the app: the dialog is in the page after 34 ms. The graphics driver (Mesa) then compiles its
+shaders, here without a graphics card, and keeps them in `~/.cache/mesa_shader_cache`. With that cache turned off, every
+start is slow again. The delay on a real graphics card is still to be measured.
 
 Not tested yet, so the choice between Wails and Electron is still open:
 
