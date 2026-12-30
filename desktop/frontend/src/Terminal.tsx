@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@kubermatic/ui-kit';
 import { useEffect, useRef, useState } from 'react';
 
 import { ackTerminal, message, onTerminal, openTask, resizeTerminal, writeTerminal, type Task } from './api';
+import { inOrder } from './text';
 
 // Fixed per theme, chosen to stay readable on the kit's backgrounds. The kit has no tokens for them (desktop spec 2.4).
 /* eslint-disable kubermatic/no-color-literals */
@@ -106,9 +107,9 @@ export function Terminal({ host, task, active, webgl, onStarted, onEnded }: Prop
               callbacks.current.onEnded({ code: event.exit });
             }
           });
-          // After the session ended there is nothing to write to.
-          term.onData((data) => void writeTerminal(id, data).catch(() => {}));
-          term.onBinary((data) => void writeTerminal(id, data).catch(() => {}));
+          const input = inOrder((data) => writeTerminal(id, data));
+          term.onData(input);
+          term.onBinary(input);
           term.onResize(({ cols, rows }) => void resizeTerminal(id, cols, rows).catch(() => {}));
           void resizeTerminal(id, term.cols, term.rows).catch(() => {});
         },

@@ -29,3 +29,25 @@ export function uptime(startedAt: string | null, now: number): string {
 export function on(host: HostRef): string {
   return host.name && ` on ${visible(host.name)}`;
 }
+
+/**
+ * Writes one piece at a time, since calls that run at once can overtake each
+ * other. What arrives meanwhile is written together.
+ */
+export function inOrder(write: (data: string) => Promise<void>): (data: string) => void {
+  let waiting = '';
+  let busy = false;
+  const next = async () => {
+    busy = true;
+    while (waiting) {
+      const data = waiting;
+      waiting = '';
+      await write(data).catch(() => {}); // it ended, so there is nothing to write to
+    }
+    busy = false;
+  };
+  return (data) => {
+    waiting += data;
+    if (!busy) void next();
+  };
+}
