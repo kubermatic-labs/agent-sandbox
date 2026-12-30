@@ -37,7 +37,7 @@ unbind-key -a -T root
 unbind-key -a -T copy-mode
 unbind-key -a -T copy-mode-vi
 set-option -g mode-keys emacs
-bind-key -T root WheelUpPane if-shell -F "#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}" "send-keys -M" "copy-mode -e"
+bind-key -T root WheelUpPane if-shell -F "#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}" "send-keys -M" "copy-mode -e"
 bind-key -T copy-mode WheelUpPane send-keys -N 5 -X scroll-up
 bind-key -T copy-mode WheelDownPane send-keys -N 5 -X scroll-down
 bind-key -T copy-mode Any send-keys -X cancel

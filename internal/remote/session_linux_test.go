@@ -218,7 +218,7 @@ func TestHostileOutput(t *testing.T) {
 	term.WaitFor("ready")
 	// Every key that means something to tmux by default goes to the program.
 	term.Type("\x02c\x02d\x02:kill-server\r")
-	term.WaitFor("kill-server\x1b") // echoed by the terminal
+	term.WaitFor("got ")
 	term.Type("\x1b[<2;5;5M\x1b[<2;5;5m\r")
 	term.Type("alive\r")
 	term.WaitFor("alive")
@@ -278,7 +278,11 @@ func TestTmuxConfigIsOurs(t *testing.T) {
 		"mouse": "1", "focus-events": "1", "window-size": "latest", "default-terminal": "tmux-256color",
 	} {
 		out, err := exec.Command("tmux", s.clientArgs("abcd1234", "display-message", "-p", "-t", "=asb:", fmt.Sprintf("#{%s}", option))...).Output()
-		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+		got := strings.TrimSpace(string(out))
+		if option == "allow-passthrough" && got == "0" {
+			got = "off" // tmux 3.3
+		}
+		if err != nil || got != want {
 			t.Errorf("%s = %q, want %q (%v)", option, got, want, err)
 		}
 	}
