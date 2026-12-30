@@ -22,31 +22,73 @@ export interface Finding {
   reason: string;
 }
 
-export interface Status {
-  sandboxes: Sandbox[];
-  findings: Finding[];
+export interface Project {
+  root: string;
+  missing: boolean;
+  opened: boolean;
 }
 
-export interface CLIInfo {
+export interface Overview {
+  projects: Project[];
+  sandboxes: Sandbox[];
+  findings: (Finding & { projectRoot: string })[];
+}
+
+export interface Worktree {
+  name: string;
+  branch: string;
+  ahead: number | null;
+  dirty: boolean | null;
+  running: boolean | null;
   path: string;
-  version: string;
+}
+
+export interface Settings {
+  cliPath: string;
+  theme: 'system' | 'light' | 'dark';
+  renderer: 'dom' | 'webgl';
+  tray: boolean;
+}
+
+export interface Info {
+  settings: Settings;
+  cli: { path: string; version: string; others: string[] };
+  /** Why the CLI cannot be used, '' if it can. */
+  problem: string;
+}
+
+/** An interactive command, run in a terminal tab. */
+export interface Task {
+  kind: 'session' | 'build' | 'init' | 'trust';
+  root: string;
+  name?: string;
+  git?: string;
+  profile?: string;
+  agent?: string;
 }
 
 const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
-  Call.ByName(`main.App.${method}`, ...args);
+  Call.ByName(`k8c.io/agent-sandbox/desktop/internal/backend.App.${method}`, ...args);
 
-export const connect = () => call<CLIInfo>('Connect');
-export const getStatus = () => call<Status>('Status', LOCAL);
-export const stopSandbox = (root: string, name: string) =>
-  call<void>('StopSandbox', LOCAL, root, name);
+export const connect = () => call<Info>('Connect');
+export const getStatus = () => call<Overview>('Status', LOCAL);
+export const stopSandbox = (root: string, name: string) => call<void>('StopSandbox', LOCAL, root, name);
 export const pickProject = () => call<string>('PickProject');
-export const openSession = (root: string, name: string, profile: string, cols: number, rows: number) =>
-  call<string>('OpenSession', LOCAL, root, name, profile, cols, rows);
+export const forgetProject = (root: string) => call<void>('ForgetProject', LOCAL, root);
+export const projectFindings = (root: string) => call<Finding[]>('ProjectFindings', LOCAL, root);
+export const worktrees = (root: string) => call<Worktree[]>('Worktrees', LOCAL, root);
+export const removeWorktree = (root: string, name: string, force: boolean, branch: boolean) =>
+  call<void>('RemoveWorktree', LOCAL, root, name, force, branch);
+export const trustState = (root: string) => call<'trusted' | 'untrusted' | 'absent'>('TrustState', LOCAL, root);
+export const openTask = (task: Task, cols: number, rows: number) => call<string>('OpenTask', LOCAL, task, cols, rows);
 export const writeTerminal = (id: string, data: string) => call<void>('WriteTerminal', id, data);
-export const resizeTerminal = (id: string, cols: number, rows: number) =>
-  call<void>('ResizeTerminal', id, cols, rows);
+export const resizeTerminal = (id: string, cols: number, rows: number) => call<void>('ResizeTerminal', id, cols, rows);
 export const ackTerminal = (id: string, n: number) => call<void>('AckTerminal', id, n);
-export const closeSession = (id: string) => call<void>('CloseSession', id);
+export const closeTask = (id: string) => call<void>('CloseTask', id);
+export const quit = (force: boolean) => call<void>('Quit', force);
+
+/** The user wants to quit while tasks run. Returns a function that ends the subscription. */
+export const onQuit = (listener: () => void): (() => void) => Events.On('app:quit', listener);
 
 type TerminalEvent = { data: Uint8Array } | { exit: number };
 type Listener = (event: TerminalEvent) => void;

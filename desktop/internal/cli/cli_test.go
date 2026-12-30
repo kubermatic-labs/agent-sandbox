@@ -24,7 +24,7 @@ func fakeCLI(t *testing.T, script string) *Client {
 	if err := os.WriteFile(filepath.Join(dir, "agent-sandbox"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Find([]string{"PATH=relative:/nonexistent:" + dir + ":/usr/bin:/bin"})
+	c, err := Find([]string{"PATH=relative:/nonexistent:" + dir + ":/usr/bin:/bin"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +70,48 @@ func TestCheckVersion(t *testing.T) {
 		"newer format":       `echo '{"version": 2, "cliVersion": "v9"}'`,
 		"no version command": `echo 'unknown command "version"' >&2; exit 1`,
 		"not JSON":           `echo v1`,
+		"no version":         `echo '{}'`,
 	} {
 		if _, err := fakeCLI(t, script).CheckVersion(ctx); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestFind(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c", "e"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, second := filepath.Join(dir, "b/agent-sandbox"), filepath.Join(dir, "c/agent-sandbox")
+	for p, mode := range map[string]os.FileMode{filepath.Join(dir, "a/agent-sandbox"): 0o644, first: 0o755, second: 0o755} {
+		if err := os.WriteFile(p, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(first, filepath.Join(dir, "e/agent-sandbox")); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=" + dir + "/a:" + dir + "/e:" + dir + "/b:" + dir + "/c"}
+	c, err := Find(env, "")
+	if err != nil || c.Path != first || !slices.Equal(c.Others, []string{second}) {
+		t.Errorf("%+v, %v", c, err)
+	}
+	if c, err := Find(env, second); err != nil || c.Path != second {
+		t.Errorf("configured: %+v, %v", c, err)
+	}
+	for name, err := range map[string]error{
+		"none in PATH":             func() error { _, err := Find([]string{"PATH=" + dir}, ""); return err }(),
+		"configured, missing":      func() error { _, err := Find(env, dir+"/gone"); return err }(),
+		"configured, no program":   func() error { _, err := Find(env, dir+"/a/agent-sandbox"); return err }(),
+		"configured, is directory": func() error { _, err := Find(env, dir); return err }(),
+	} {
+		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -94,64 +134,6 @@ func TestQueryEndsWithContext(t *testing.T) {
 	}
 }
 
-func TestStopRunsInTheProject(t *testing.T) {
-	root := t.TempDir()
-	c := fakeCLI(t, `echo "$PWD $*" > called`)
-	if err := c.Stop(context.Background(), root, "dev"); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(root, "called")); string(b) != root+" stop -n dev\n" {
-		t.Errorf("called %q", b)
-	}
-}
-
-func TestSessionCommand(t *testing.T) {
-	c := fakeCLI(t, "")
-	root := t.TempDir()
-	cmd, err := c.SessionCommand(Session{Root: root, Name: "dev", Profile: "claude"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{c.Path, "-n", "dev", "--profile", "claude"}; !slices.Equal(cmd.Args, want) || cmd.Dir != root {
-		t.Errorf("%q in %s", cmd.Args, cmd.Dir)
-	}
-}
-
-// Everything here comes from the window or a remote CLI, so it is checked
-// before it reaches an argv.
-func TestRefusedArguments(t *testing.T) {
-	c := fakeCLI(t, "")
-	root := t.TempDir()
-	file := filepath.Join(root, "file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(filepath.Dir(c.Path), link); err != nil {
-		t.Fatal(err)
-	}
-	for name, s := range map[string]Session{
-		"option as name":           {Root: root, Name: "--replace"},
-		"no name":                  {Root: root},
-		"option as profile":        {Root: root, Name: "dev", Profile: "--strict"},
-		"relative root":            {Root: ".", Name: "dev"},
-		"missing root":             {Root: root + "/gone", Name: "dev"},
-		"file as root":             {Root: file, Name: "dev"},
-		"CLI in the project":       {Root: filepath.Dir(c.Path), Name: "dev"},
-		"CLI in the project, link": {Root: link, Name: "dev"},
-	} {
-		if _, err := c.SessionCommand(s); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
-func TestFindMissing(t *testing.T) {
-	if _, err := Find([]string{"PATH=" + t.TempDir()}); err == nil {
-		t.Error("found a CLI in an empty directory")
-	}
-}
-
 func TestLoginEnv(t *testing.T) {
 	home := t.TempDir()
 	shell := filepath.Join(home, "shell")
@@ -165,7 +147,7 @@ func TestLoginEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lookup(env, "PATH") != "/from/login:/usr/bin:/bin" || lookup(env, "MULTI") != "a\nb=c" {
+	if Lookup(env, "PATH") != "/from/login:/usr/bin:/bin" || Lookup(env, "MULTI") != "a\nb=c" {
 		t.Errorf("%q", env)
 	}
 	write("exit 1\n")

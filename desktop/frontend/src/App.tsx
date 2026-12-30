@@ -1,84 +1,95 @@
 import {
-  Alert, AppShell, Button, ConfirmDialog, ErrorState, Sidebar, SidebarBrand, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, StatusBadge, ThemeToggle,
+  Alert, AppShell, BrandProvider, Button, ConfirmDialog, ErrorState, Sidebar, SidebarBrand, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel,
+  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, ThemeProvider, ThemeToggle,
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { closeSession, connect, message, pickProject, type CLIInfo } from './api';
+import { connect, forgetProject, message, onQuit, pickProject, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
+import { CommandError, FindingsAlert, useAction } from './common';
+import { NewSession, type SessionDraft } from './NewSession';
+import { ProjectPage } from './ProjectPage';
+import { QuitDialog } from './QuitDialog';
 import { SandboxList } from './SandboxList';
-import { Terminal, type SessionTarget } from './Terminal';
+import { TaskTab } from './TaskTab';
 import { folderName, visible } from './text';
 import { useStatus } from './useStatus';
+import { useTasks, type Result, type Tab } from './useTasks';
 
-interface Session {
-  key: number;
-  target: SessionTarget;
-  title: string;
-  terminalId?: string;
-  closing?: boolean;
-  result?: { code: number } | { error: string };
-}
+type View = { page: 'sandboxes' } | { page: 'project'; root: string } | { page: 'tab'; key: number };
+
+const HOME: View = { page: 'sandboxes' };
+const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projectId, f.path, f.reason]);
 
 export function App() {
-  const [cli, setCLI] = useState<CLIInfo>();
-  const [connectError, setConnectError] = useState<string>();
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [active, setActive] = useState<number>(); // undefined: the sandbox list
-  const [closing, setClosing] = useState<Session>();
-  const [pickError, setPickError] = useState<string>();
-  const nextKey = useRef(1);
-  const { status, error, updatedAt, refresh } = useStatus(!!cli);
-
-  const reconnect = useCallback(() => {
-    setConnectError(undefined);
-    connect().then(setCLI, (e: unknown) => setConnectError(message(e)));
-  }, []);
-  useEffect(reconnect, [reconnect]);
-
-  const update = useCallback(
-    (key: number, change: Partial<Session>) =>
-      setSessions((all) => all.map((s) => (s.key === key ? { ...s, ...change } : s))),
-    [],
+  return (
+    <BrandProvider brand={{ name: 'agent-sandbox', logo: <span className="font-bold">agent-sandbox</span>, href: '#' }}>
+      <ThemeProvider defaultTheme="system">
+        <Start />
+      </ThemeProvider>
+    </BrandProvider>
   );
+}
 
-  const open = useCallback((root: string, name: string) => {
-    const key = nextKey.current++;
-    setSessions((all) => {
-      const base = `${visible(folderName(root))} · ${visible(name)}`;
-      const taken = new Set(all.map((s) => s.title));
-      let title = base;
-      for (let n = 2; taken.has(title); n++) title = `${base} (${n})`;
-      return [...all, { key, title, target: { root, name, profile: '' } }];
-    });
-    setActive(key);
-  }, []);
+function Start() {
+  const [info, setInfo] = useState<Info>();
+  const [connectError, setConnectError] = useState<string>();
 
-  const pick = useCallback(async () => {
-    setPickError(undefined);
+  const reconnect = useCallback(async () => {
+    setConnectError(undefined);
     try {
-      const root = await pickProject();
-      if (root) open(root, 'default');
+      setInfo(await connect());
     } catch (e) {
-      setPickError(message(e));
+      setConnectError(message(e));
     }
-  }, [open]);
+  }, []);
+  useEffect(() => void reconnect(), [reconnect]);
 
-  const remove = (key: number) => {
-    setSessions((all) => all.filter((s) => s.key !== key));
-    setActive((a) => (a === key ? undefined : a));
-  };
-
-  if (!cli) {
+  if (!info || connectError || info.problem) {
+    const problem = connectError ?? info?.problem;
     return (
       <main className="flex h-screen items-center justify-center p-8">
-        {connectError ? (
-          <ErrorState title="agent-sandbox is not ready" error={visible(connectError)} onRetry={reconnect} />
+        {problem ? (
+          <ErrorState title="agent-sandbox is not ready" error={visible(problem)} onRetry={() => void reconnect()} />
         ) : (
           <p role="status">Looking for agent-sandbox…</p>
         )}
       </main>
     );
   }
+  return <Main info={info} />;
+}
+
+function Main({ info }: { info: Info }) {
+  const [view, setView] = useState<View>(HOME);
+  const [draft, setDraft] = useState<SessionDraft>();
+  const [ending, setEnding] = useState<Tab>();
+  const [quitting, setQuitting] = useState(false);
+  const [left, setLeft] = useState<Sandbox>(); // still busy after its session ended
+  const [generation, setGeneration] = useState(0);
+  const pick = useAction();
+  const stop = useAction();
+  const { status, error, updatedAt, refresh } = useStatus(true);
+  const { tabs, open, update, remove, restart, started, end } = useTasks();
+  const fresh = useNewFindings(status);
+
+  const openTask = useCallback((task: Task) => setView({ page: 'tab', key: open(task) }), [open]);
+  const newSession = useCallback(
+    (root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => setDraft({ root, name: sandbox?.name, git: sandbox?.gitMode }),
+    [],
+  );
+
+  const running = tabs.filter((t) => !t.result);
+  useEffect(() => onQuit(() => setQuitting(true)), []);
+
+  const ended = async (tab: Tab, result: Result) => {
+    update(tab.key, { result });
+    setGeneration((n) => n + 1);
+    const now = await refresh();
+    if (tab.task.kind !== 'session') return;
+    const others = tabs.some((t) => t.key !== tab.key && !t.result && t.task.root === tab.task.root && t.task.name === tab.task.name);
+    const sandbox = now?.sandboxes.find((s) => s.projectRoot === tab.task.root && s.name === tab.task.name);
+    if (!others && sandbox?.state === 'running' && sandbox.sessions) setLeft(sandbox);
+  };
 
   return (
     <AppShell
@@ -92,20 +103,20 @@ export function App() {
             <SidebarGroup>
               <SidebarMenu>
                 <SidebarMenuItem>
-                  <SidebarMenuButton isActive={active === undefined} onClick={() => setActive(undefined)}>
+                  <SidebarMenuButton isActive={view.page === 'sandboxes' || view.page === 'project'} onClick={() => setView(HOME)}>
                     Sandboxes
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroup>
-            {sessions.length > 0 && (
+            {tabs.length > 0 && (
               <SidebarGroup>
-                <SidebarGroupLabel>Sessions</SidebarGroupLabel>
+                <SidebarGroupLabel>Terminals</SidebarGroupLabel>
                 <SidebarMenu>
-                  {sessions.map((s) => (
-                    <SidebarMenuItem key={s.key}>
-                      <SidebarMenuButton isActive={active === s.key} onClick={() => setActive(s.key)}>
-                        {s.title}
+                  {tabs.map((t) => (
+                    <SidebarMenuItem key={t.key}>
+                      <SidebarMenuButton isActive={view.page === 'tab' && view.key === t.key} onClick={() => setView({ page: 'tab', key: t.key })}>
+                        {t.title}
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   ))}
@@ -115,80 +126,150 @@ export function App() {
           </SidebarContent>
           <SidebarFooter>
             <ThemeToggle />
-            <p className="text-xs">agent-sandbox {visible(cli.version)}</p>
+            <p className="text-xs">agent-sandbox {visible(info.cli.version)}</p>
           </SidebarFooter>
         </Sidebar>
       }
     >
-      <div hidden={active !== undefined}>
-        {pickError && (
-          <Alert tone="error" title="The project could not be opened">
-            {visible(pickError)}
+      <div className="flex h-full flex-col gap-4">
+        {fresh.findings.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <FindingsAlert findings={fresh.findings} title="New findings: check these files before you use them on this computer" />
+            <Button size="sm" variant="outline" className="self-end" onClick={fresh.dismiss}>
+              Dismiss
+            </Button>
+          </div>
+        )}
+        {left && (
+          <Alert
+            tone="warning"
+            title={`Sandbox ${visible(left.name)} of ${visible(folderName(left.projectRoot))} is still busy`}
+            action={
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={stop.busy}
+                  onClick={() =>
+                    void stop.run(() => stopSandbox(left.projectRoot, left.name)).then(async (ok) => {
+                      await refresh();
+                      if (ok) setLeft(undefined);
+                    })
+                  }
+                >
+                  Stop sandbox
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setLeft(undefined)}>
+                  Keep it
+                </Button>
+              </div>
+            }
+          >
+            The session ended, but {left.sessions} {left.sessions === 1 ? 'process is' : 'processes are'} still running in it.
           </Alert>
         )}
-        <SandboxList status={status} error={error} updatedAt={updatedAt} refresh={refresh} onOpen={open} onPick={pick} />
-      </div>
-      {sessions.map((s) => (
-        <section
-          key={s.key}
-          hidden={active !== s.key}
-          aria-label={`Session ${s.title}`}
-          className={active === s.key ? 'flex h-full flex-col gap-3' : undefined}
-        >
-          <header className="flex items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <h1 className="font-medium">{s.title}</h1>
-              <p className="text-muted-foreground truncate text-xs">{visible(s.target.root)}</p>
-            </div>
-            {s.result ? (
-              <StatusBadge tone={'code' in s.result && s.result.code === 0 ? 'neutral' : 'error'}>
-                {'code' in s.result ? `Ended (${s.result.code})` : 'Not started'}
-              </StatusBadge>
-            ) : (
-              s.closing && <StatusBadge tone="pending">Ending</StatusBadge>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!s.result && (s.closing || !s.terminalId)}
-              onClick={() => (s.result ? remove(s.key) : setClosing(s))}
-            >
-              {s.result ? 'Close' : 'End session'}
-            </Button>
-          </header>
-          {s.result && 'error' in s.result && (
-            <Alert tone="error" title="The session could not be started">
-              {visible(s.result.error)}
-            </Alert>
-          )}
-          <div className="min-h-0 flex-1 rounded border p-2">
-            <Terminal
-              target={s.target}
-              active={active === s.key}
-              onStarted={(terminalId) => update(s.key, { terminalId })}
-              onEnded={(result) => {
-                update(s.key, { result });
-                void refresh();
+        <CommandError title="The sandbox could not be stopped" error={stop.error} />
+        {view.page !== 'tab' && <CommandError title="The project could not be opened" error={pick.error} />}
+        {view.page === 'sandboxes' && (
+          <SandboxList
+            status={status}
+            error={error}
+            updatedAt={updatedAt}
+            refresh={refresh}
+            onProject={(root) => setView({ page: 'project', root })}
+            onSession={newSession}
+            onPick={() =>
+              void pick.run(async () => {
+                const root = await pickProject();
+                await refresh();
+                if (root) setView({ page: 'project', root });
+              })
+            }
+            onForget={(root) => void pick.run(() => forgetProject(root)).then(refresh)}
+          />
+        )}
+        {view.page === 'project' && (
+          <ProjectPage
+            key={view.root}
+            root={view.root}
+            status={status}
+            statusError={error}
+            updatedAt={updatedAt}
+            generation={generation}
+            refresh={refresh}
+            onBack={() => setView(HOME)}
+            onSession={newSession}
+            onTask={openTask}
+          />
+        )}
+        <div className={view.page === 'tab' ? 'min-h-0 flex-1' : undefined}>
+          {tabs.map((t) => (
+            <TaskTab
+              key={t.key}
+              tab={t}
+              active={view.page === 'tab' && view.key === t.key}
+              onStarted={(terminalId) => started(t, terminalId)}
+              onEnded={(result) => void ended(t, result)}
+              onEnd={() => setEnding(t)}
+              onRestart={() => setView({ page: 'tab', key: restart(t.key) })}
+              onClose={() => {
+                remove(t.key);
+                setView(t.task.kind === 'session' ? HOME : { page: 'project', root: t.task.root });
               }}
             />
-          </div>
-        </section>
-      ))}
+          ))}
+        </div>
+      </div>
+      {draft && (
+        <NewSession
+          draft={draft}
+          onClose={() => setDraft(undefined)}
+          onOpen={(task) => {
+            setDraft(undefined);
+            openTask(task);
+          }}
+        />
+      )}
+      {quitting && (
+        <QuitDialog
+          running={running}
+          onEndAll={() => running.forEach(end)}
+          onClose={() => setQuitting(false)}
+        />
+      )}
       <ConfirmDialog
-        open={!!closing}
-        onOpenChange={(isOpen) => !isOpen && setClosing(undefined)}
+        open={!!ending}
+        onOpenChange={(isOpen) => !isOpen && setEnding(undefined)}
         onConfirm={() => {
-          if (closing?.terminalId) {
-            update(closing.key, { closing: true });
-            void closeSession(closing.terminalId).catch(() => {}); // it ended meanwhile
-          }
-          setClosing(undefined);
+          if (ending) end(ending);
+          setEnding(undefined);
         }}
-        title="End this session?"
-        description="The program in it is stopped. Changes to your project stay."
-        confirmLabel="End session"
+        title={ending?.task.kind === 'session' ? 'End this session?' : 'Cancel this command?'}
+        description={ending?.task.kind === 'session' ? 'The program in it is stopped. Changes to your project stay.' : 'It stops before it is done.'}
+        confirmLabel={ending?.task.kind === 'session' ? 'End session' : 'Cancel command'}
+        cancelLabel="Keep it running"
         tone="destructive"
       />
     </AppShell>
   );
+}
+
+/** Findings that appeared while the app ran, until the user dismisses them. */
+function useNewFindings(status?: Overview) {
+  const known = useRef<Set<string>>(undefined);
+  const [fresh, setFresh] = useState<string[]>([]);
+  useEffect(() => {
+    if (!status) return;
+    const keys = status.findings.map(findingKey);
+    const added = known.current ? keys.filter((k) => !known.current!.has(k)) : [];
+    known.current = new Set(keys);
+    setFresh((old) => {
+      const next = [...old.filter((k) => keys.includes(k)), ...added.filter((k) => !old.includes(k))];
+      return next.length || old.length ? next : old;
+    });
+  }, [status]);
+  return {
+    findings: status?.findings.filter((f) => fresh.includes(findingKey(f))) ?? [],
+    dismiss: () => setFresh([]),
+  };
 }

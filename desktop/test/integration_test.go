@@ -66,7 +66,7 @@ func TestSession(t *testing.T) {
 	}
 	c, err := cli.Find(append(os.Environ(),
 		"PATH="+bin+":"+os.Getenv("PATH"),
-		"AGENT_SANDBOX_CONFIG_DIR="+t.TempDir(), "AGENT_SANDBOX_DATA_DIR="+t.TempDir()))
+		"AGENT_SANDBOX_CONFIG_DIR="+t.TempDir(), "AGENT_SANDBOX_DATA_DIR="+t.TempDir()), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSession(t *testing.T) {
 
 	s := &screen{exit: make(chan int, 1)}
 	s.m = terminal.NewManager(s)
-	cmd, err := c.SessionCommand(cli.Session{Root: root, Name: "app"})
+	cmd, err := c.TaskCommand(cli.Task{Kind: "session", Root: root, Name: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}

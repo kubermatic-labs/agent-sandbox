@@ -1,0 +1,232 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, expect, test, vi } from 'vitest';
+
+import { expectAccessible } from './a11y';
+import type { Task } from './api';
+import { App } from './App';
+import { api, HOSTILE, HOSTILE_SHOWN, overview } from './fake';
+import type { Result } from './useTasks';
+
+vi.mock('./api', async () => (await import('./fake')).api);
+
+// The terminal needs a real browser; tests start and end its command here.
+const terminals = vi.hoisted(() => [] as { task: Task; onStarted: (id: string) => void; onEnded: (r: Result) => void }[]);
+vi.mock('./Terminal', async () => {
+  const { useEffect } = await import('react');
+  return {
+    Terminal: (props: (typeof terminals)[number]) => {
+      useEffect(() => {
+        terminals.push(props);
+        props.onStarted(`t${terminals.length}`);
+      }, []); // eslint-disable-line react-hooks/exhaustive-deps
+      return null;
+    },
+  };
+});
+
+const user = userEvent.setup();
+const button = (name: string | RegExp) => screen.findByRole('button', { name });
+const click = async (name: string | RegExp) => user.click(await button(name));
+const region = async (name: string) => within(await screen.findByRole('region', { name: new RegExp(`^${name}`) }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.getStatus.mockImplementation(async () => overview());
+  terminals.length = 0;
+});
+
+async function start() {
+  render(<App />);
+  await screen.findByRole('heading', { name: 'Sandboxes' });
+  await region('shop');
+}
+
+async function openSession() {
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'New session' }));
+  await click('Open session');
+  await screen.findByRole('heading', { name: 'shop · default' });
+}
+
+test('groups sandboxes by project and shows state, staleness and findings', async () => {
+  await start();
+  const blog = await region('blog');
+  expect(blog.getByText('Running')).toBeVisible();
+  expect(blog.getByText('Stale')).toBeVisible();
+  expect(blog.getByText('1 finding')).toBeVisible();
+  expect(blog.getByText(/planted <file>/)).toBeVisible();
+  expect((await region('shop')).getByText('Failed (3)')).toBeVisible();
+  await expectAccessible();
+});
+
+test('stops a sandbox only after confirmation, and shows why it failed', async () => {
+  await start();
+  await user.click((await region('blog')).getByRole('button', { name: 'Stop' }));
+  expect(api.stopSandbox).not.toHaveBeenCalled();
+  api.stopSandbox.mockRejectedValueOnce('podman is not running');
+  await click('Stop sandbox');
+  expect(api.stopSandbox).toHaveBeenCalledWith('/src/blog', 'default');
+  expect(await screen.findByText('podman is not running')).toBeInTheDocument();
+});
+
+test('keeps old data when a refresh fails', async () => {
+  await start();
+  api.getStatus.mockRejectedValue('timeout');
+  act(() => void window.dispatchEvent(new Event('focus')));
+  expect(await screen.findByText(/Last updated .* ago\. timeout/)).toBeVisible();
+  expect(screen.getByText('/src/blog')).toBeVisible();
+});
+
+test('shows hostile text as text', async () => {
+  const all = overview();
+  const root = `/src/${HOSTILE}`;
+  all.projects = [{ root, missing: false, opened: false }];
+  all.sandboxes = [{ ...all.sandboxes[0]!, projectRoot: root, name: HOSTILE, gitMode: HOSTILE }];
+  all.findings = [{ projectId: 'x', projectRoot: root, path: HOSTILE, reason: HOSTILE }];
+  api.getStatus.mockImplementation(async () => all);
+  api.worktrees.mockResolvedValueOnce([{ name: HOSTILE, branch: HOSTILE, path: HOSTILE, ahead: null, dirty: null, running: null }]);
+  render(<App />);
+  expect((await screen.findAllByText(HOSTILE_SHOWN, { exact: false })).length).toBeGreaterThan(3);
+  expect(document.querySelector('img')).toBeNull();
+  await click('Details');
+  await screen.findByRole('table', { name: 'Worktrees' });
+  expect(document.querySelector('img')).toBeNull();
+  expect(document.body.textContent).not.toMatch(/[\u202e\u001b]/);
+});
+
+test('a deleted project offers no commands', async () => {
+  const all = overview();
+  all.projects[0]!.missing = true;
+  api.getStatus.mockImplementation(async () => all);
+  await start();
+  const blog = await region('blog');
+  expect(blog.getByText('Folder deleted')).toBeVisible();
+  expect(blog.queryByRole('button', { name: /session|Stop/ })).toBeNull();
+  await user.click(blog.getByRole('button', { name: 'Details' }));
+  expect(await screen.findByText(/only cleaning up/)).toBeVisible();
+  expect(api.trustState).not.toHaveBeenCalled();
+  expect(api.worktrees).not.toHaveBeenCalled();
+});
+
+test('opens a picked project and forgets one', async () => {
+  const all = overview();
+  all.projects.push({ root: '/src/new', missing: false, opened: true });
+  api.getStatus.mockImplementation(async () => all);
+  await start();
+  await user.click((await region('new')).getByRole('button', { name: 'Remove from list' }));
+  expect(api.forgetProject).toHaveBeenCalledWith('/src/new');
+  api.pickProject.mockResolvedValueOnce('/src/new');
+  await click('Open project');
+  expect(await screen.findByRole('heading', { name: 'new' })).toBeVisible();
+});
+
+test('shows a project and reviews its configuration in a terminal', async () => {
+  api.trustState.mockResolvedValueOnce('untrusted');
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'Details' }));
+  expect(await screen.findByText('Not approved')).toBeVisible();
+  expect(await screen.findByText('asb/dev')).toBeVisible();
+  expect(screen.getByText('Unknown changes')).toBeVisible();
+  await expectAccessible();
+  await click('Review in terminal');
+  expect(await screen.findByRole('heading', { name: 'Review shop' })).toBeVisible();
+  expect(terminals[0]!.task).toEqual({ kind: 'trust', root: '/src/shop' });
+  act(() => terminals[0]!.onEnded({ code: 0 }));
+  await click('Close');
+  expect(await screen.findByText('Approved')).toBeVisible();
+});
+
+test('removing a worktree with changes needs its name', async () => {
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'Details' }));
+  const row = (await screen.findByText('asb/dev')).closest('tr')!;
+  await user.click(within(row).getByRole('button', { name: 'Remove' }));
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(dialog.getByText(/uncommitted changes are lost.*Its sandbox is stopped/)).toBeInTheDocument();
+  expect(dialog.getByRole('button', { name: 'Remove worktree' })).toBeDisabled();
+  await user.type(dialog.getByRole('textbox'), 'dev');
+  await user.click(dialog.getByRole('button', { name: 'Remove worktree' }));
+  expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
+});
+
+test('a session has a valid name and git mode', async () => {
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'New session' }));
+  const name = await screen.findByRole('textbox', { name: 'Sandbox' });
+  await expectAccessible();
+  await user.clear(name);
+  await user.type(name, '--strict');
+  expect(await button('Open session')).toBeDisabled();
+  await user.clear(name);
+  await user.type(name, 'dev');
+  await click('Open session');
+  await waitFor(() => expect(terminals[0]!.task).toEqual({ kind: 'session', root: '/src/shop', name: 'dev', git: '', agent: '' }));
+});
+
+test('a session joining a sandbox keeps its git mode', async () => {
+  const all = overview();
+  all.sandboxes[0]!.gitMode = 'worktree';
+  api.getStatus.mockImplementation(async () => all);
+  await start();
+  await user.click((await region('blog')).getByRole('button', { name: 'Open session' }));
+  expect(await screen.findByRole('textbox', { name: 'Sandbox' })).toBeDisabled();
+  await click('Open session');
+  await waitFor(() => expect(terminals[0]!.task).toMatchObject({ root: '/src/blog', name: 'default', git: 'worktree' }));
+});
+
+test('ends a session after confirmation, then restarts and closes its tab', async () => {
+  await openSession();
+  await click('End session');
+  expect(api.closeTask).not.toHaveBeenCalled();
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'End session' }));
+  expect(api.closeTask).toHaveBeenCalledWith('t1');
+  expect(await screen.findByText('Ending')).toBeVisible();
+  act(() => terminals[0]!.onEnded({ code: 143 }));
+  expect(await screen.findByText('Ended (143)')).toBeVisible();
+  await click('Restart');
+  await waitFor(() => expect(terminals).toHaveLength(2));
+  expect(terminals[1]!.task).toEqual(terminals[0]!.task);
+  act(() => terminals[1]!.onEnded({ error: 'no podman' }));
+  expect(await screen.findByText('no podman')).toBeVisible();
+  await click('Close');
+  expect(await screen.findByRole('heading', { name: 'Sandboxes' })).toBeVisible();
+});
+
+test('shows what a session left behind, outside its terminal', async () => {
+  await openSession();
+  expect(screen.queryByText(/New findings/)).toBeNull();
+  const after = overview();
+  after.findings.push({ projectId: 'shop-11111111', projectRoot: '/src/shop', path: '/src/shop/.vscode', reason: 'runs on open' });
+  api.getStatus.mockImplementation(async () => after);
+  act(() => terminals[0]!.onEnded({ code: 0 }));
+  expect(await screen.findByText(/New findings/)).toBeVisible();
+  expect(screen.getByText('/src/shop/.vscode: runs on open')).toBeVisible();
+  // The golden's sandbox still counts a process.
+  expect(screen.getByText(/shop is still busy/)).toBeVisible();
+  await click('Dismiss');
+  expect(screen.queryByText(/New findings/)).toBeNull();
+  await click('Stop sandbox');
+  await waitFor(() => expect(screen.queryByText(/still busy/)).toBeNull());
+  expect(api.stopSandbox).toHaveBeenCalledWith('/src/shop', 'default');
+});
+
+test('quitting ends the sessions first, and can be forced', async () => {
+  await openSession();
+  act(() => api.onQuit.mock.calls.at(-1)![0]());
+  await click('End all and quit');
+  expect(api.closeTask).toHaveBeenCalledWith('t1');
+  expect(await screen.findByText(/0 of 1 ended/)).toBeInTheDocument();
+  await click('Quit without waiting');
+  expect(api.quit).toHaveBeenLastCalledWith(true);
+  act(() => terminals[0]!.onEnded({ code: 143 }));
+  await waitFor(() => expect(api.quit).toHaveBeenLastCalledWith(false));
+});
+
+test('says why the app is not ready, and tries again', async () => {
+  api.connect.mockRejectedValueOnce('your login shell sets no PATH');
+  render(<App />);
+  expect(await screen.findByText('your login shell sets no PATH')).toBeVisible();
+  await click(/retry|try again/i);
+  expect(await screen.findByRole('heading', { name: 'Sandboxes' })).toBeVisible();
+});

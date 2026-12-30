@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { getStatus, message, type Status } from './api';
+import { getStatus, message, type Overview } from './api';
 
 const FOCUSED = 3_000;
 const BACKGROUND = 30_000;
 
 /** Refreshes never overlap, and a failed one keeps the last data (desktop spec 5.3). */
 export function useStatus(enabled: boolean) {
-  const [status, setStatus] = useState<Status>();
+  const [status, setStatus] = useState<Overview>();
   const [error, setError] = useState<string>();
   const [updatedAt, setUpdatedAt] = useState<number>();
-  const running = useRef<Promise<void>>(undefined);
+  const running = useRef<Promise<Overview | undefined>>(undefined);
 
+  /** Resolves to the new data, or undefined if it could not be read. */
   const refresh = useCallback(() => {
     running.current ??= getStatus()
       .then(
@@ -19,8 +20,12 @@ export function useStatus(enabled: boolean) {
           setStatus(s);
           setError(undefined);
           setUpdatedAt(Date.now());
+          return s;
         },
-        (e: unknown) => setError(message(e)),
+        (e: unknown) => {
+          setError(message(e));
+          return undefined;
+        },
       )
       .finally(() => {
         running.current = undefined;

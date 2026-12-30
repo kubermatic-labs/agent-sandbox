@@ -26,6 +26,9 @@ const queryTimeout = 15 * time.Second
 // ErrUnsupported means the CLI is too old or too new for this app.
 var ErrUnsupported = errors.New("this agent-sandbox version does not work with the app")
 
+// ErrNotFound means there is no CLI to run.
+var ErrNotFound = errors.New("agent-sandbox was not found")
+
 // nameRE is the CLI's pattern for sandbox and profile names.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
@@ -50,38 +53,59 @@ type Finding struct {
 	Reason    string `json:"reason"`
 }
 
-// Status is `status --all --json`, without the volumes.
+// Status is `status --json`, without the volumes. ProjectRoot is "" for
+// `status --all`.
 type Status struct {
-	Version   int       `json:"version"`
-	Sandboxes []Sandbox `json:"sandboxes"`
-	Findings  []Finding `json:"findings"`
+	Version     int       `json:"version"`
+	ProjectRoot string    `json:"projectRoot"`
+	Sandboxes   []Sandbox `json:"sandboxes"`
+	Findings    []Finding `json:"findings"`
 }
 
 // Client runs one agent-sandbox binary.
 type Client struct {
-	Path string   // absolute, symlinks resolved
-	Env  []string // the user's login shell environment
+	Path   string   // absolute, symlinks resolved
+	Others []string // further CLIs in PATH, which the shell would not run
+	Env    []string // the user's login shell environment
 }
 
-// Find returns the client for the first agent-sandbox in env's PATH, as the
-// shell would pick it.
-func Find(env []string) (*Client, error) {
-	for _, dir := range filepath.SplitList(lookup(env, "PATH")) {
+// Find returns the client for the configured path or, if that is "", for the
+// first agent-sandbox in env's PATH, as the shell would pick it.
+func Find(env []string, configured string) (*Client, error) {
+	if configured != "" {
+		p, ok := executable(configured)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s, which is set in the settings, is not a program", ErrNotFound, configured)
+		}
+		return &Client{Path: p, Env: env}, nil
+	}
+	var found []string
+	for _, dir := range filepath.SplitList(Lookup(env, "PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue // relative entries depend on the directory
 		}
-		p, err := filepath.EvalSymlinks(filepath.Join(dir, "agent-sandbox"))
-		if err != nil {
-			continue
-		}
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-			return &Client{Path: p, Env: env}, nil
+		if p, ok := executable(filepath.Join(dir, "agent-sandbox")); ok && !slices.Contains(found, p) {
+			found = append(found, p)
 		}
 	}
-	return nil, errors.New("agent-sandbox was not found in your PATH")
+	if len(found) == 0 {
+		return nil, fmt.Errorf("%w in your PATH", ErrNotFound)
+	}
+	return &Client{Path: found[0], Others: found[1:], Env: env}, nil
 }
 
-func lookup(env []string, key string) string {
+// executable returns path with symlinks resolved if it is a program.
+func executable(path string) (string, bool) {
+	p, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	fi, err := os.Stat(p)
+	return p, err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0
+}
+
+// Lookup returns a variable's value in env, or "".
+func Lookup(env []string, key string) string {
 	for _, kv := range slices.Backward(env) {
 		if v, ok := strings.CutPrefix(kv, key+"="); ok {
 			return v
@@ -93,103 +117,86 @@ func lookup(env []string, key string) string {
 // CheckVersion returns the CLI's version, or ErrUnsupported.
 func (c *Client) CheckVersion(ctx context.Context) (string, error) {
 	var v struct {
-		Version    int    `json:"version"`
 		CLIVersion string `json:"cliVersion"`
 	}
 	if err := c.query(ctx, &v, "version", "--json"); err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, ErrUnsupported) {
 			return "", err
 		}
 		return "", fmt.Errorf("%w: %w", ErrUnsupported, err)
 	}
-	if v.Version != JSONVersion {
-		return "", fmt.Errorf("%w: it uses output version %d, the app needs %d", ErrUnsupported, v.Version, JSONVersion)
-	}
 	return v.CLIVersion, nil
 }
 
-// Status lists every project's sandboxes and findings.
-func (c *Client) Status(ctx context.Context) (Status, error) {
-	var s Status
-	if err := c.query(ctx, &s, "status", "--all", "--json"); err != nil {
-		return Status{}, err
-	}
-	if s.Version != JSONVersion {
-		return Status{}, fmt.Errorf("%w: output version %d", ErrUnsupported, s.Version)
-	}
-	return s, nil
-}
-
-// Stop stops one sandbox and ends its sessions. Like every command that
-// changes something, it has no timeout of its own.
-func (c *Client) Stop(ctx context.Context, root, name string) error {
-	if err := c.check(root, name); err != nil {
-		return err
-	}
-	_, err := c.run(ctx, root, "stop", "-n", name)
-	return err
-}
-
-// Session describes a session to open.
-type Session struct {
-	Root    string
-	Name    string // sandbox
-	Profile string // "" for the config's
-}
-
-// SessionCommand returns the unstarted command for an interactive session.
-func (c *Client) SessionCommand(s Session) (*exec.Cmd, error) {
-	if err := c.check(s.Root, s.Name); err != nil {
-		return nil, err
-	}
-	args := []string{"-n", s.Name}
-	if s.Profile != "" {
-		if !nameRE.MatchString(s.Profile) {
-			return nil, fmt.Errorf("invalid profile name %q", s.Profile)
+// OutsideOf refuses a CLI that is inside one of the project folders, since an
+// agent could have written that file (desktop spec 2.3).
+func (c *Client) OutsideOf(roots ...string) error {
+	for _, root := range roots {
+		real, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue // a deleted folder contains nothing
 		}
-		args = append(args, "--profile", s.Profile)
+		if rel, err := filepath.Rel(real, c.Path); err == nil && filepath.IsLocal(rel) {
+			return fmt.Errorf("refusing to use %s: it is inside the project %s, where an agent could change it", c.Path, root)
+		}
 	}
-	cmd := exec.Command(c.Path, args...)
-	cmd.Dir = s.Root
-	cmd.Env = append(slices.Clone(c.Env), "PWD="+s.Root, "TERM=xterm-256color", "COLORTERM=truecolor")
-	return cmd, nil
+	return nil
 }
 
-// check validates a project folder and a sandbox name. It refuses a project
-// that contains the CLI itself, since an agent could have written that file.
-func (c *Client) check(root, name string) error {
-	if !nameRE.MatchString(name) {
-		return fmt.Errorf("invalid sandbox name %q", name)
-	}
+// checkRoot validates a project folder.
+func (c *Client) checkRoot(root string) error {
 	if !filepath.IsAbs(root) {
 		return fmt.Errorf("project folder %q is not an absolute path", root)
 	}
-	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return err
-	}
-	if fi, err := os.Stat(real); err != nil {
+	if fi, err := os.Stat(root); err != nil {
 		return err
 	} else if !fi.IsDir() {
 		return fmt.Errorf("%q is not a folder", root)
 	}
-	if rel, err := filepath.Rel(real, c.Path); err == nil && filepath.IsLocal(rel) {
-		return fmt.Errorf("refusing to use %s: it is inside the project %s, where an agent could change it", c.Path, root)
+	return c.OutsideOf(root)
+}
+
+func checkName(what, name string) error {
+	if !nameRE.MatchString(name) {
+		return fmt.Errorf("invalid %s name %q", what, name)
+	}
+	return nil
+}
+
+// check validates a project folder and a sandbox name.
+func (c *Client) check(root, name string) error {
+	if err := checkName("sandbox", name); err != nil {
+		return err
+	}
+	return c.checkRoot(root)
+}
+
+// queryAt runs a command that only reads state in dir and decodes its JSON.
+func (c *Client) queryAt(ctx context.Context, dir string, out any, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	b, err := c.run(ctx, dir, args...)
+	if err != nil {
+		return err
+	}
+	var v struct {
+		Version int `json:"version"`
+	}
+	err = json.Unmarshal(b, &v)
+	if err == nil && v.Version != JSONVersion {
+		return fmt.Errorf("%w: agent-sandbox %s uses output version %d, the app needs %d", ErrUnsupported, args[0], v.Version, JSONVersion)
+	}
+	if err == nil {
+		err = json.Unmarshal(b, out)
+	}
+	if err != nil {
+		return fmt.Errorf("agent-sandbox %s: unreadable output, the app needs version %d: %w", args[0], JSONVersion, err)
 	}
 	return nil
 }
 
 func (c *Client) query(ctx context.Context, out any, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	b, err := c.run(ctx, os.TempDir(), args...)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("agent-sandbox %s: unreadable output: %w", args[0], err)
-	}
-	return nil
+	return c.queryAt(ctx, os.TempDir(), out, args...)
 }
 
 func (c *Client) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
