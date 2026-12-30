@@ -4,8 +4,60 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
+
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
+
+func TestHosts(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, other := host.Target{Name: "box"}, host.Target{Name: "box", Port: 2222, KeyFile: "/keys/id"}
+	for _, h := range []host.Target{box, other} {
+		if err := s.AddHost(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []host.Target{{Name: "box", KeyFile: "/other/key"}, {Name: "-oProxyCommand=x"}} {
+		if err := s.AddHost(h); err == nil {
+			t.Errorf("%+v: accepted", h)
+		}
+	}
+	for i := range 10 {
+		if err := s.AddHostProject(box.ID(), "/src/a", "/src/a/"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddHostProject(box.ID(), "/src/b", "/src/a/8"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveHostProject(box.ID(), "/src/a"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	h := s.Hosts()
+	if len(h) != 2 || h[0].Target != box || h[1].Target != other || !slices.Equal(h[0].Projects, []string{"/src/b"}) || len(s.Projects()) != 0 {
+		t.Errorf("%+v", h)
+	}
+	if r := h[0].Recent; len(r) != maxRecent || r[0] != "/src/a/8" || r[1] != "/src/a/9" || r[2] != "/src/a/7" {
+		t.Errorf("%q", r)
+	}
+	if err := s.RemoveHost(box.ID()); err != nil || len(s.Hosts()) != 1 {
+		t.Errorf("%v, %+v", err, s.Hosts())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"settings":{"theme":"dark","renderer":"dom"},"hosts":[{"name":"-x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil {
+		t.Error("accepted a host that starts with a hyphen")
+	}
+}
 
 func TestRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "desktop")
