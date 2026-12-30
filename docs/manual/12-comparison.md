@@ -7,10 +7,6 @@ by itself.
 Choose another tool if the agent must never see a real token, if you need a separate kernel on Linux, or if you are
 building a product on top of sandboxes.
 
-This chapter reflects each project's public documentation as of 2026-12-30. None of the other tools was installed or
-tested. "Not documented" means that the pages we read did not mention it; the tool may still do it. These projects
-change quickly, so check their own docs before deciding.
-
 ## Where agent-sandbox is different
 
 - **It locks files your computer runs by itself.** Existing Git hooks, `.envrc`, `.vscode/`, `.husky/`, `.mcp.json` and
