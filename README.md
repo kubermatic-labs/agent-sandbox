@@ -114,5 +114,6 @@ The full list is in [Security model and residual risks](docs/manual/11-security.
   - [Maintenance and cleanup](docs/manual/08-maintenance.md)
   - [macOS notes](docs/manual/09-macos.md)
   - [Troubleshooting](docs/manual/10-troubleshooting.md)
+  - [Comparison with other sandboxes](docs/manual/12-comparison.md): when to use which tool
 - [Contributing](CONTRIBUTING.md): build, test and send changes
 - [Design spec](docs/specs/2026-11-12-agent-sandbox-design.md): how it works and why
