@@ -245,6 +245,12 @@ func (c Client) ProbeReady(ctx context.Context, container string) (int, error) {
 	return engine.ExitCode(ctx, err)
 }
 
+// EndSession implements engine.Engine.
+func (c Client) EndSession(ctx context.Context, container, session string, uid, gid int) error {
+	_, err := c.R.Output(ctx, "exec", "--user", fmt.Sprintf("%d:%d", uid, gid), "--workdir", "/", container, mounts.BinaryPath, "_end-session", session)
+	return err
+}
+
 // SessionCount implements engine.Engine through podman top.
 func (c Client) SessionCount(ctx context.Context, nameOrID string) (int, error) {
 	ps, err := c.Top(ctx, nameOrID)

@@ -326,3 +326,14 @@ func TestCountSessions(t *testing.T) {
 		t.Errorf("CountSessions = %d, want 3", n)
 	}
 }
+
+func TestEndSession(t *testing.T) {
+	f := &podmantest.Fake{}
+	if err := (podman.Client{R: f}).EndSession(context.Background(), "c", "id", 1000, 100); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"exec", "--user", "1000:100", "--workdir", "/", "c", mounts.BinaryPath, "_end-session", "id"}
+	if diff := cmp.Diff(want, f.Calls()[0]); diff != "" {
+		t.Errorf("argv (-want +got):\n%s", diff)
+	}
+}

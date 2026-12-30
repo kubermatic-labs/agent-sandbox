@@ -213,4 +213,7 @@ type Engine interface {
 	// and the allowlist proxy. podman uses top; Apple container execs
 	// `agent-sandbox _sessions`.
 	SessionCount(ctx context.Context, nameOrID string) (int, error)
+	// EndSession ends one session's processes in the container by running the
+	// staged binary's `_end-session` as the session user (spec 4.3).
+	EndSession(ctx context.Context, container, session string, uid, gid int) error
 }

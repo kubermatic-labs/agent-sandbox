@@ -95,7 +95,7 @@ func reservedEnv(key string) bool {
 		return true
 	}
 	switch key {
-	case "HOME", "PATH", "USER", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy":
+	case "ASB_SESSION", "HOME", "PATH", "USER", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy":
 		return true
 	}
 	for _, vols := range CachePresets {

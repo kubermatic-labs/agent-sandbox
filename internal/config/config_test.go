@@ -110,6 +110,7 @@ func TestLoadErrors(t *testing.T) {
 		{"readonly abs", `readonly = ["/x"]`, []string{"readonly"}},
 		{"worktree_copy escape", `worktree_copy = ["a/../../b"]`, []string{"worktree_copy"}},
 		{"env reserved", `env = { HOME = "/tmp" }`, []string{"env", "HOME", "reserved"}},
+		{"env session", `env = { ASB_SESSION = "1" }`, []string{"ASB_SESSION"}},
 		{"env git config", `env = { GIT_CONFIG_COUNT = "1" }`, []string{"GIT_CONFIG_COUNT"}},
 		{"env cache var", `env = { GOCACHE = "/tmp" }`, []string{"GOCACHE"}},
 		{"env bad name", `env = { "A-B" = "x" }`, []string{"A-B"}},

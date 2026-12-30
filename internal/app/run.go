@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,6 +56,7 @@ type runState struct {
 	// on the exec argv as key-only --env KEY, its values only into the exec
 	// CLI's environment (newSandbox's Stdio.Env).
 	profileEnv map[string]string
+	session    string // names this session in the sandbox (initd.SessionKey)
 	// networkCreated is set by buildRun (Apple) when this start created the
 	// sandbox network, or may have (an ambiguous create error); a failed
 	// start then removes it under the sandbox lock (withSandboxLock).
@@ -350,7 +352,7 @@ func Run(ctx context.Context, o RunOptions) (int, error) {
 		container: container, envFile: envFile, dataDir: p.DataDir,
 		uid: uid, gid: gid, hostAddrs: hostAddrs, binHash: binHash,
 		command: command, tty: term.IsTerminal(int(os.Stdin.Fd())),
-		profileEnv: profileEnv,
+		profileEnv: profileEnv, session: rand.Text(),
 	}
 	replan := func(ctx context.Context) ([]string, string, error) {
 		pass := o
@@ -457,6 +459,7 @@ func (e *env) newSandbox(rs *runState) *sandbox.Sandbox {
 		Stage:        rs.stage,
 		OnSession:    rs.o.OnSession,
 		OnRetry:      rs.o.OnRetry,
+		Session:      rs.session,
 	}
 }
 

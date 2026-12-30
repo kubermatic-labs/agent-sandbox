@@ -344,6 +344,21 @@ func TestSessionCount(t *testing.T) {
 	}
 }
 
+// Ending a session runs as the session user, so only behind the shim.
+func TestEndSession(t *testing.T) {
+	f := &applecontainertest.Fake{}
+	if err := client(f).EndSession(context.Background(), "c1", "id", 501, 20); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"exec", "--uid", "501", "--gid", "20", "--workdir", "/", "c1",
+		applecontainer.BinaryPath, "_session", "--uid", "501", "--gid", "20", "--", applecontainer.BinaryPath, "_end-session", "id",
+	}
+	if diff := cmp.Diff(want, f.Calls()[0]); diff != "" {
+		t.Errorf("argv (-want +got):\n%s", diff)
+	}
+}
+
 func labelsJSON(m map[string]string) string {
 	b, err := json.Marshal(m)
 	if err != nil {
