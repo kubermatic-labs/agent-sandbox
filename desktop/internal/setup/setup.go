@@ -78,7 +78,7 @@ func (k Checker) Run(ctx context.Context, c CLI) []Check {
 
 func (k Checker) runtime(ctx context.Context) Check {
 	name, need := "podman", "5.0"
-	args := []string{"version", "--format", "{{.Client.Version}}"}
+	args := []string{"--version"} // unlike `podman version`, it works without rootless support, which a later check covers
 	if k.GOOS == "darwin" {
 		name, need = "container", "1.8.0"
 		args = []string{"system", "version", "--format", "json"}
@@ -93,7 +93,7 @@ func (k Checker) runtime(ctx context.Context) Check {
 		c.Detail, c.Fix = err.Error(), ""
 		return c
 	}
-	version := strings.TrimSpace(string(out))
+	version := strings.TrimPrefix(strings.TrimSpace(string(out)), "podman version ")
 	if k.GOOS == "darwin" {
 		version = containerVersion(out)
 	}

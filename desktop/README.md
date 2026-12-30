@@ -1,7 +1,8 @@
 # agent-sandbox-desktop
 
-A prototype of the desktop app for agent-sandbox. It lists all sandboxes, stops them and opens sessions in terminals. It
-runs the `agent-sandbox` it finds in your `PATH`, which must have the `version --json` command.
+The desktop app for agent-sandbox. It shows the sandboxes of all projects, opens sessions in terminal tabs, and covers
+logs, worktrees, credential profiles and cleanup. It runs the `agent-sandbox` it finds in your `PATH`, or the one set in
+its settings, and never touches a sandbox itself.
 
 It is not packaged or released yet. The design is in `docs/specs/2026-12-30-desktop-ui-design.md`.
 
@@ -28,8 +29,9 @@ backend against a real sandbox.
 
 ## Results so far
 
-This prototype has to show whether Wails is good enough (section 2.2 of the design). Measured in a Fedora 45 container
-with WebKitGTK 2.54, X11 on a virtual screen, software rendering and a stand-in for the CLI:
+These measurements are from the prototype, which had to show whether Wails is good enough (section 2.2 of the design).
+They were made in a Fedora 45 container with WebKitGTK 2.54, X11 on a virtual screen, software rendering and a stand-in
+for the CLI:
 
 | Check | Result |
 |---|---|

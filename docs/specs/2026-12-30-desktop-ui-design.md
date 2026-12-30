@@ -1,7 +1,7 @@
 # agent-sandbox desktop: design
 
 Date: 2026-12-30
-Status: draft for review; nothing here is implemented
+Status: draft for review; phases 1 and 2 and the screens of phase 3 are implemented, except for what section 10 lists as open
 Builds on: [agent-sandbox design](2026-11-12-agent-sandbox-design.md), cited below as "main spec"
 
 ## 1. Purpose
@@ -107,8 +107,8 @@ Status tones are the same everywhere: running is `success`, starting is `pending
 `warning`, and findings or a failed start are `error`. A tone always comes with a text label.
 
 - **Colours and components:** the app uses the kit's semantic tokens and defines no colours of its own.
-  `@kubermatic/eslint-config` checks this. Light, dark and system themes come from the kit's `ThemeProvider`, and the
-  choice is kept in the app's settings.
+  Light, dark and system themes come from the kit's `ThemeProvider`, and the choice is kept in the app's settings.
+  `@kubermatic/eslint-config` can check the colours, but is not set up yet.
 - **Missing parts:** the kit has no terminal, diff view, log view or folder picker. The app builds these from the kit's
   tokens. Parts that other products could use are proposed to the kit instead of being copied into the app.
 - **Terminal:** xterm.js takes its background, text, cursor and selection from the kit's tokens. The 16 ANSI colours are
@@ -132,7 +132,8 @@ agent-sandbox-desktop
   backend (Go)
       ├─ cli       runs `agent-sandbox … --json`, decodes it, applies timeouts
       ├─ host      where a command runs: local subprocess or ssh
-      ├─ poller    refreshes status per host, emits changes
+      ├─ overview  merges the CLI's status with the opened projects
+      ├─ setup     checks the runtime for the setup page (9.4)
       ├─ terminal  host PTY per tab, runs interactive CLI commands
       └─ store     hosts, recent projects and app settings
              ├─ local:   agent-sandbox CLI               →  podman / Apple container
@@ -151,7 +152,7 @@ agent-sandbox-desktop
 desktop/
   go.mod               # k8c.io/agent-sandbox/desktop
   main.go
-  internal/{cli,host,poller,terminal,store}
+  internal/{backend,cli,overview,setup,store,terminal}   # phase 4 adds host
   frontend/
   packaging/
 ```
@@ -254,24 +255,29 @@ previous JSON version.
 | Sandboxes | All sandboxes grouped by host and project; findings and stale badges | New session, stop, logs |
 | Project | Sandboxes, worktrees, trust state, findings | Open session, build, init, review trust |
 | Terminal | Tabs, one per session | Close, restart |
-| Profiles | Profile and variable names | Log in, log out |
+| Credentials | Profile and variable names | Log in, log out |
 | Cleanup | Prune plan by kind | Choose scope, remove |
 | Hosts | Remote hosts with connection state | Add, connect, disconnect, set up, remove |
 | Settings | CLI path, theme, renderer, tray, CLI and engine diagnostics | |
 
-The tray menu lists running sandboxes, with open and stop actions. GNOME needs an extension to show tray icons, so
-nothing is available only from the tray.
+The tray menu lists running sandboxes, with open and stop actions that ask in the window first. GNOME needs an extension
+to show tray icons, so nothing is available only from the tray. Closing the window quits the app even with a tray icon.
+On Linux, Wails cannot take the icon away again, so turning it off takes effect at the next start.
+
+A new session offers a shell, `claude`, `opencode` and `pi`, never a free command. The keychain is read only when the
+Credentials screen or the dialog for a new session needs it, because reading it can ask the user to unlock it.
 
 ### 5.2 Projects
 
 The CLI keeps no list of projects. The app shows the union of project roots reported by `status --all --json` and the
-folders the user has opened in the app. Removing a project from the list deletes nothing. A project whose folder is
-gone is shown as deleted and offers only cleanup, because the other commands need the folder.
+folders the user has opened in the app. Opening a folder inside a project opens that project. Removing a project from
+the list deletes nothing. A project whose folder is gone is shown as deleted and offers only cleanup, because the other
+commands need the folder.
 
 ### 5.3 Refreshing
 
-- `status --all --json` runs every 3 seconds while the window is focused, every 30 seconds otherwise, and right after
-  an action.
+- The frontend asks for all refreshes. `status --all --json` runs every 3 seconds while the window is focused, every 30
+  seconds otherwise, and right after an action.
 - Refreshes never overlap. Each has a 15-second timeout. A failure keeps the last data and marks it as outdated with
   its age.
 - Session counts cost one engine call per running sandbox. Phase 2 measures this with ten sandboxes on both platforms,
@@ -288,7 +294,8 @@ its working directory. Image builds, trust prompts, warnings and exit codes beha
 - **Quitting** does the same for all tabs and shows progress. The user can force it, after a warning that the scan may
   not run.
 - **If the app crashes**, the PTY closes and the CLI receives SIGHUP, which is why 4.2 needs that change.
-- After a session ends, the app refreshes and shows new findings outside the terminal.
+- After a session ends, the app refreshes and shows new findings outside the terminal. Findings count as new if they were
+  not there at an earlier refresh since the app started.
 
 The agent process has to end with the CLI. Otherwise closing a tab would leave an agent working unseen, and the scan
 would run while it can still write files. Ending the engine's exec client is not enough, so the CLI ends the session's
@@ -404,8 +411,8 @@ access.
 3. **All CLI data is untrusted text**, local or remote. Paths from a remote host are never used as local paths. Paths,
    branch names, logs, findings and diffs are rendered as text, never HTML, with control and bidirectional characters
    made visible. A lint rule forbids `dangerouslySetInnerHTML`.
-4. **Terminal output has no side effects.** Clipboard writes (OSC 52) are off. Links open only after a confirmation
-   that shows the full URL, and only for `http` and `https`. File links are not opened.
+4. **Terminal output has no side effects.** Clipboard writes (OSC 52) are off. Links are not opened at all. If that
+   changes, they open only after a confirmation that shows the full URL, and only for `http` and `https`.
 5. **Terminal output cannot imitate the app.** Titles set by the terminal never replace the project and sandbox name.
    Dialogs are drawn outside the terminal area.
 6. **Pasting several lines** asks first, unless the program enabled bracketed paste.
@@ -467,7 +474,8 @@ supports it.
 - **Remote:** tests against a local SSH server cover paths with spaces, quotes and newlines, shells other than bash,
   noisy startup files, a dropped connection, reattaching, and a remote CLI that is one version older.
 - **Frontend:** component tests with Vitest and Testing Library, as in the UI kit, including hostile strings in every
-  field shown. Each screen is also scanned with axe for WCAG 2.2 AA, in light and dark.
+  field shown. Each screen is also scanned with axe for WCAG 2.2 AA. The tests have no real browser, so contrast in light
+  and dark is checked by eye.
 - **End to end:** a manual checklist on Fedora and macOS for each release, since CI has no engine.
 
 `make test lint` stays limited to the CLI. The app gets `make desktop-build`, `desktop-test` and `desktop-lint`, with a
@@ -535,9 +543,15 @@ fix:
 
 1. CLI present and compatible (4.4).
 2. Runtime present and recent enough.
-3. macOS: the `container` service is running and its Linux kernel is installed.
-4. Linux: rootless podman works for this user.
-5. Base image built. This is optional and saves waiting at the first session.
+3. macOS: the `container` service is running. Starting it for the first time also installs its Linux kernel, so the
+   kernel has no check of its own.
+4. The CLI can list sandboxes. On Linux this shows that rootless podman works for this user.
+5. A base image is built. This is optional and saves waiting at the first session. The page explains how to build one:
+   open a project and build its images.
+
+The app runs only the command that starts the `container` service. Commands that install software are shown for the user
+to copy, because they need administrator rights. Settings shows the same checks. If only the CLI works, the user can
+continue anyway.
 
 - Nothing runs without a click, and the page shows each command before running it. The CLI itself still never starts the
   `container` service; only the app does, on request.
@@ -582,6 +596,9 @@ fix:
 Phase 1 is several independent pull requests: JSON output, `version`, `logs`, `status --all`, SIGHUP, ending the session
 in the sandbox, and the prune plan check.
 
+Still open in phase 3: the packages, the end-to-end checklist on Fedora and macOS, the decision between Wails and Electron that phase 2
+left open (2.2), signing, the logo, third-party license notices, and publishing.
+
 Phase 1 changes these parts of the main spec: 2.3 (commands), 2.5 (prune), 3.4 (`trust --json`), 4.2 and 4.3 (signals and
 ending a session). Its "single module" statement changes in phase 2. Phase 4 adds `_remote` to its list of hidden commands.
 
@@ -601,4 +618,4 @@ Open:
 
 1. **Apple signing:** the Developer ID certificates (application and installer) will be created later. They block the
    macOS package in phase 3, not phases 1 and 2.
-2. **Logo and app icon:** needed before the first release (2.4).
+2. **Logo and app icon:** needed before the first release (2.4). The app uses a placeholder icon.

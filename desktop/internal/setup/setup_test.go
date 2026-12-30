@@ -58,12 +58,12 @@ func TestRun(t *testing.T) {
 		cli                   CLI
 		want                  string
 	}{
-		"all fine":         {"linux", "podman", "echo 5.7.0", base, "runtime=ok sandboxes=ok image=ok"},
-		"no base image":    {"linux", "podman", "echo 6.0", project, "runtime=ok sandboxes=ok image=optional"},
-		"old podman":       {"linux", "podman", "echo 4.9.3", base, "runtime=failed sandboxes=unknown image=unknown"},
+		"all fine":         {"linux", "podman", "echo podman version 5.7.0", base, "runtime=ok sandboxes=ok image=ok"},
+		"no base image":    {"linux", "podman", "echo podman version 6.0", project, "runtime=ok sandboxes=ok image=optional"},
+		"old podman":       {"linux", "podman", "echo podman version 4.9.3", base, "runtime=failed sandboxes=unknown image=unknown"},
 		"no podman":        {"linux", "podman", "", base, "runtime=failed sandboxes=unknown image=unknown"},
-		"rootless broken":  {"linux", "podman", "echo 5.0.0-dev", fakeCLI{err: errors.New("no subuid ranges")}, "runtime=ok sandboxes=failed image=unknown"},
-		"no CLI":           {"linux", "podman", "echo 5.7.0", nil, "runtime=ok sandboxes=unknown image=unknown"},
+		"rootless broken":  {"linux", "podman", "echo podman version 5.0.0-dev", fakeCLI{err: errors.New("no subuid ranges")}, "runtime=ok sandboxes=failed image=unknown"},
+		"no CLI":           {"linux", "podman", "echo podman version 5.7.0", nil, "runtime=ok sandboxes=unknown image=unknown"},
 		"mac":              {"darwin", "container", appleVersion + appleRunning, base, "runtime=ok service=ok sandboxes=ok image=ok"},
 		"mac, stopped":     {"darwin", "container", appleVersion + "exit 1", base, "runtime=ok service=failed sandboxes=unknown image=unknown"},
 		"mac, old":         {"darwin", "container", `echo '[{"appName":"container","version":"1.7.1"}]'`, base, "runtime=failed service=unknown sandboxes=unknown image=unknown"},
@@ -85,13 +85,13 @@ func TestDetailsAndFixes(t *testing.T) {
 	if c.Fix != "sudo apt install podman" || c.Detail != "podman is not installed." {
 		t.Errorf("%+v", c)
 	}
-	if c := checker(t, "linux", "podman", "echo 4.9.3").Run(ctx, nil)[0]; !strings.Contains(c.Detail, "4.9.3 is too old") || c.Fix != "" {
+	if c := checker(t, "linux", "podman", "echo podman version 4.9.3").Run(ctx, nil)[0]; !strings.Contains(c.Detail, "4.9.3 is too old") || c.Fix != "" {
 		t.Errorf("%+v", c)
 	}
 	if c := checker(t, "linux", "podman", "echo broken >&2; exit 2").Run(ctx, nil)[0]; !strings.Contains(c.Detail, "broken") || c.Fix != "" {
 		t.Errorf("%+v", c)
 	}
-	if c := checker(t, "linux", "podman", "echo 5.1").Run(ctx, fakeCLI{err: errors.New("no subuid ranges")})[1]; c.Detail != "no subuid ranges" {
+	if c := checker(t, "linux", "podman", "echo podman version 5.1").Run(ctx, fakeCLI{err: errors.New("no subuid ranges")})[1]; c.Detail != "no subuid ranges" {
 		t.Errorf("%+v", c)
 	}
 }
