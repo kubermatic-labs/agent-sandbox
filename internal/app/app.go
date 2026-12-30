@@ -79,6 +79,16 @@ func hostPaths(getenv func(string) string) (paths.Paths, error) {
 	return canonicalPaths(p), nil
 }
 
+// resolveHost is resolve for commands that cover all projects: they may run
+// in any directory, so there is no project.
+func resolveHost() (*env, error) {
+	p, err := hostPaths(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return &env{paths: p, pm: newEngine()}, nil
+}
+
 // resolve finds the paths and the project for the current directory.
 func resolve() (*env, error) {
 	p, err := hostPaths(os.Getenv)

@@ -118,7 +118,8 @@ agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all
   `asb-<project-id>-<name>`) display the full ID via the engine capability so sandboxes of one project stay distinct.
   `status --all` also
   lists each project's home/cache state by logical name: named runtime volumes on Linux and host-directory-backed
-  volumes under the data dir on macOS (section 3.5).
+  volumes under the data dir on macOS (section 3.5). With `--all` no project is resolved, so it works in any
+  directory, including `$HOME`.
 - `init` writes a fully commented `config.toml` and a `Containerfile` with only `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}`
   (plus a commented install example in the base's package manager), then records them as trusted; it refuses if
   `.agent-sandbox/` exists. `--base` (one of the bases in section 3.3) is written to `config.toml` as `base`; without

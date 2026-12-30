@@ -63,7 +63,7 @@ versions (images keep their tag; stale detection compares image IDs). Gated by t
 ## `status`
 
 Lists this project's sandboxes: name, container ID, state, uptime, sessions, stale marker, git mode. `--all` covers
-every project and also lists the home/cache state by logical name.
+every project, works in any directory, and also lists the home/cache state by logical name.
 
 ## `stop`
 
