@@ -2,7 +2,7 @@
 
 The desktop app for agent-sandbox. It shows the sandboxes of all projects, opens sessions in terminal tabs, and covers
 logs, worktrees, credential profiles and cleanup. It runs the `agent-sandbox` it finds in your `PATH`, or the one set in
-its settings, and never touches a sandbox itself.
+its settings, and never touches a sandbox itself. It does the same on other computers that you reach with ssh.
 
 It is not released yet. The design is in `docs/specs/2026-12-30-desktop-ui-design.md`.
 
@@ -26,6 +26,33 @@ On macOS the app needs version 26 or newer, as Apple `container` does.
 
 `make desktop-test` and `make desktop-lint` check the code. `go test -tags integration ./test` in `desktop/` runs the
 backend against a real sandbox.
+
+The tests for remote hosts start an `sshd` of their own on a loopback port if there is one in `/usr/sbin`, with keys and
+settings in a temporary folder. They never use your own SSH setup. Set `ASB_REQUIRE_SSHD=1` or `ASB_REQUIRE_SHELLS=1` to
+let them fail instead of being skipped when `sshd`, or bash, dash, zsh or fish, is missing.
+
+## Remote hosts
+
+Under **Hosts**, add a Linux computer with a name from your SSH config or as `user@host`. The first connection opens in a
+terminal tab, where ssh asks about the host key and for a password if it needs one. The app does not see or keep them.
+Afterwards commands share that connection.
+
+The host needs:
+
+- an `agent-sandbox` that supports the app, in the `PATH` of your login shell there. Version 0.2.0 does not support it
+  yet; until the next release, build it from source and copy it to `~/.local/bin` on the host
+- podman 5.0 or newer
+- tmux 3.3 or newer, so that sessions go on when you close the app or lose the connection
+- lingering, so that they also go on after you log out: `sudo loginctl enable-linger $USER`
+
+**Set up** on the host's page checks all of this. It can install the newest release for your user, and shows the command
+first.
+
+Your login shell has to be bash, zsh, fish or another one that understands `exec "$SHELL" -l -c`. It does not read
+`.bashrc` or `.zshrc`, so set `PATH` in `.profile`, `.bash_profile` or `.zprofile`.
+
+If ssh reports that a host key has changed, find out why first. The app has no way to accept the new one; remove the old
+one with `ssh-keygen -R HOST` and connect again.
 
 ## Packages
 
@@ -82,5 +109,5 @@ Not tested yet, so the choice between Wails and Electron is still open:
 - the window on macOS; CI builds the app there and runs its unit tests
 - a full session with `claude` and `opencode`, including mouse, paste and input methods
 
-The design for remote hosts, sessions in tmux over SSH, was tested without the app and works. Section 5.7 of the design
-has the results.
+Remote hosts were tested with an `sshd` in a container and a stand-in for the CLI, not yet over a real network. Section
+5.7 of the design has the results.
