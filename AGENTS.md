@@ -38,6 +38,8 @@ code.
   it embeds a linux/arm64 guest binary; a plain `go build` there cannot start a sandbox.
 - `make test`: unit tests. Focused: `go test ./internal/mounts -run TestName`.
 - `make lint`: gofmt, `go vet` for Linux and macOS, golangci-lint v2.
+- `make desktop-build desktop-test desktop-lint`: the desktop app, a separate module in `desktop/` with its own CI job.
+  `make test lint` does not cover it.
 - `make integration`: needs rootless podman (>= 5) on Linux, or Apple `container` 1.8+ with its service running
   (`container system start`) on macOS. Focused: `go test -tags integration ./test -run TestName`.
 

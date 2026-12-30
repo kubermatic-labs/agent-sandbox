@@ -371,8 +371,21 @@ shown as commands to run in a terminal tab; the app does not run them.
 session often have no usable keychain. The app then points to `secrets.env` on that host. Local profiles are never
 copied.
 
-Phase 2 includes a short test of this design: `claude` in tmux over SSH, with resize, mouse, colours, a dropped
-connection and a second attach. If tmux gets in the way, the alternative is a small session holder in the CLI itself.
+**Test result.** Phase 2 tested this design with tmux 3.6 over a local SSH connection and a real podman sandbox. tmux
+does not get in the way, so a session holder in the CLI is not needed.
+
+- Resize, true colour, mouse events, pasting several lines, a dropped connection and a second attach at another size
+  work, also while the first connection hangs. The command in the sandbox keeps running while disconnected.
+- `claude` and `opencode` draw correctly, follow a resize and come back after a dropped connection. Both were tested up
+  to their first screen, without signing in.
+- tmux must run with `-u`. Without it, a login that sets no locale shows `_` instead of non-ASCII characters.
+- tmux's own configuration turns the status line and the prefix keys off, and the mouse, focus events and RGB colours
+  on. `window-size latest` makes the size follow the client used last.
+- Sessions work when tmux is started with `systemd-run --user`. Stopping that unit ends the command in the sandbox.
+- `sessions` in `status --json` counts all processes in the sandbox, so the app takes its list of sessions from tmux.
+
+Still open: a real network with delays, a login through PAM, what happens at the last logout with and without lingering,
+and a full session with a signed-in agent.
 
 ## 6. Security
 
@@ -546,6 +559,8 @@ fix:
 
 - The app needs cgo and native toolchains, so it cannot use the existing CLI release job, which runs on Linux with cgo
   off. It gets its own workflow with Linux and macOS runners.
+- The macOS app requires macOS 26 or newer, the same as Apple `container`. This also applies to a Mac that only uses
+  remote hosts (5.7).
 - The CLI inside the packages is the same file as in the CLI archives of that release. Those archives stay available for
   users who do not want the app.
 - Checksums, SBOMs and Sigstore signatures as for the CLI. The SBOM of the macOS package covers the bundled `container`,

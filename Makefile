@@ -52,3 +52,30 @@ lint:
 
 govulncheck: ## Check dependencies for known vulnerabilities.
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+# The desktop app (desktop/README.md) is a module of its own. It needs cgo, Node 24 and, on Linux, WebKitGTK.
+desktop-build desktop-lint: export CGO_ENABLED := 1
+
+# The oldest macOS the app is built for, the same as Apple container's. Wails asks the linker for an older version, so
+# this one goes into -extldflags, which come last and win.
+ifeq ($(GO_OS),darwin)
+MACOS_MIN := -mmacosx-version-min=26.0
+desktop-build: export CGO_CFLAGS := -g -O2 $(MACOS_MIN)
+DESKTOP_LDFLAGS := -ldflags '-extldflags=$(MACOS_MIN)'
+endif
+
+.PHONY: desktop-build
+desktop-build: ## Build desktop/dist/agent-sandbox-desktop.
+	(cd desktop/frontend && npm ci --ignore-scripts && npm run build)
+	(cd desktop && go build -trimpath $(DESKTOP_LDFLAGS) -o dist/agent-sandbox-desktop .)
+
+.PHONY: desktop-test
+desktop-test: ## Run the desktop app's unit tests.
+	(cd desktop && go test ./internal/...)
+	(cd desktop/frontend && npm ci --ignore-scripts && npm test)
+
+.PHONY: desktop-lint
+desktop-lint: ## Lint the desktop app.
+	(cd desktop && go vet ./... && go vet -tags integration ./test)
+	(! grep -rn '"k8c.io/agent-sandbox/\(internal\|cmd\)' desktop --include='*.go')
+	(! grep -rn 'dangerouslySetInnerHTML' desktop/frontend/src)

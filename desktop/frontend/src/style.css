@@ -1,0 +1,4 @@
+@import 'tailwindcss';
+@import '@kubermatic/ui-kit/theme.css';
+@import '@kubermatic/ui-kit/preflight.css';
+@import '@xterm/xterm/css/xterm.css';

@@ -2,7 +2,7 @@
 
 Date: 2026-11-12
 Status: approved design, revised 2026-11-13 after security review; implemented
-Module: `k8c.io/agent-sandbox` (Go 1.27, single module)
+Module: `k8c.io/agent-sandbox` (Go 1.27); the desktop app in `desktop/` is a separate module
 
 ## 1. Purpose and threat model
 
