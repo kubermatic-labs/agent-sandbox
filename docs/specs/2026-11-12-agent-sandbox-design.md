@@ -142,6 +142,11 @@ agent-sandbox version [--json]                        # release tag or pseudo-ve
 - `worktree rm` with `--force` also stops a running sandbox and discards uncommitted changes. If the worktree
   directory is already gone, it runs `git worktree prune`.
 - `prune` without a kind prints its help. See section 2.5.
+- The hidden `_remote WORD` runs one request of the desktop app, which calls it over SSH: one of a fixed list of the
+  commands above, or an operation on a session kept in tmux. No request can approve trust without a terminal. The
+  protocol and the sessions are described in the desktop design, section 5.7. `_remote` keeps its records in
+  `<data>/remote` and its tmux sockets in `$XDG_RUNTIME_DIR/agent-sandbox/remote`, both mode 0700 and refused as mount
+  sources (section 3.1).
 
 ### 2.4 Main flow
 
@@ -782,7 +787,11 @@ nothing to scan for. Commands that only read the engine's state (`status`, `work
 cancelled through the context: engine CLIs run in process groups of their own, so one that hangs would otherwise outlive
 the command. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep the
 default signal disposition: `_init` has its own signal loop, `_proxy` must keep the default SIGTERM disposition so it
-dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready`/`_end-session` are short wrapper commands. Every non-context
+dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready`/`_end-session` are short wrapper
+commands.
+`_remote` and its session process `_remote-session` run another command of the CLI in their own process, and that command
+gets the handling described here; after a remote session's scan, signals stay caught until its exit code is recorded.
+Every non-context
 error while waiting for a freshly started container (probe error, running-check error, exit or timeout) removes the
 container and staged copies using a non-cancelled context. A reused running sandbox is left alone on error; on ready
 timeout it is removed only when `SessionCount` succeeds and returns 0, while active sessions or an unreadable session
@@ -1156,6 +1165,7 @@ internal/initd       # _init: nftables, guest binds and locks, privilege drop, s
                      # _session no-new-privileges shim, _sessions session count, _ready readiness probe,
                      # _end-session ends a session's processes
 internal/seccomp     # podman's default seccomp profile, embedded unmodified (Apple container)
+internal/remote      # _remote: requests of the desktop app, sessions in tmux and their records (desktop design 5.7)
 internal/proxy       # _proxy: CONNECT allowlist proxy
 internal/scan        # post-session scan (nested .git, unprotected deny-list paths), protected-file baselines + state
 internal/hostgit     # hardened host git runner, .git/config parser (hooksPath, includes, refStorage, worktreeConfig)
@@ -1233,6 +1243,9 @@ is additionally covered by the Linux goldens and unit tests when no Linux box is
 - `sudo` and setuid binaries do not raise privileges;
 - the idle timeout removes the container; 5 parallel invocations produce exactly one container;
 - a nested `.git` and a new `.envrc` created in a session are reported after the session ends;
+- remote sessions (skipped without tmux): start, a killed client, attaching again at another size, the exit code, `end`
+  with the scan while nobody is attached, two sessions side by side, trust only on a terminal, and all of it through an
+  sshd of the test's own;
 - `prune` keeps a running sandbox, its volumes and its image unless forced, never removes an unlabelled volume
   named like the project's, and `--orphaned --dry-run` lists a deleted project but not a live one.
 

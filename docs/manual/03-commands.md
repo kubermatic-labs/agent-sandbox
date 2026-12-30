@@ -17,7 +17,8 @@ agent-sandbox version [--json]
 agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
 ```
 
-The hidden `_init`, `_proxy`, `_session`, `_sessions`, `_ready` and `_end-session` subcommands are internal, not user API.
+The hidden `_init`, `_proxy`, `_session`, `_sessions`, `_ready`, `_end-session`, `_remote` and `_remote-session`
+subcommands are internal, not user API.
 
 ## Run a session (default command)
 
