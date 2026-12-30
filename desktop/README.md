@@ -7,7 +7,8 @@ It is not packaged or released yet. The design is in `docs/specs/2026-12-30-desk
 
 ## Build and run
 
-You need Go, a C compiler and Node 24 or newer. On Linux you also need WebKitGTK; on Fedora:
+You need Go, a C compiler (on macOS the Xcode command line tools) and Node 24 or newer. On Linux you also need
+WebKitGTK; on Fedora:
 
 ```sh
 sudo dnf install gcc gtk4-devel webkitgtk6.0-devel nodejs24 nodejs24-npm
@@ -44,7 +45,7 @@ start is slow again. The delay on a real graphics card is still to be measured.
 Not tested yet, so the choice between Wails and Electron is still open:
 
 - a real desktop with Wayland, a graphics card, and an NVIDIA card in particular
-- macOS
+- the window on macOS; CI builds the app there and runs its unit tests
 - a full session with `claude` and `opencode`, including mouse, paste and input methods
 
 The design for remote hosts, sessions in tmux over SSH, was tested without the app and works. Section 5.7 of the design
