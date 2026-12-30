@@ -37,8 +37,11 @@ func orNull(s string) *string {
 }
 
 type statusJSON struct {
-	Version   int           `json:"version"`
-	Sandboxes []sandboxJSON `json:"sandboxes"`
+	Version int `json:"version"`
+	// ProjectID and ProjectRoot name the current project; absent with --all.
+	ProjectID   string        `json:"projectId,omitzero"`
+	ProjectRoot string        `json:"projectRoot,omitzero"`
+	Sandboxes   []sandboxJSON `json:"sandboxes"`
 	// Volumes is only present with --all; omitzero keeps an empty list.
 	Volumes  []volumesJSON `json:"volumes,omitzero"`
 	Findings []findingJSON `json:"findings"`

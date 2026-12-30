@@ -125,8 +125,8 @@ agent-sandbox version [--json]                        # release tag or pseudo-ve
 - `--json` (`status`, `worktree list`, `profiles`, `trust`, `version`, `prune --dry-run`): stdout holds exactly one JSON
   object with `"version": 1`; on an error it is empty. Fields may be added within a version; removing one or changing
   its meaning increments it. Unknown values are `null`, empty lists `[]`, times RFC 3339 in UTC. Secret values never
-  appear. `status --json` also lists the recorded findings (section 7) whose path still exists. The documents are pinned
-  by golden files in `internal/app/testdata`.
+  appear. `status --json` also lists the recorded findings (section 7) whose path still exists, and without `--all` the
+  current project's ID and root. The documents are pinned by golden files in `internal/app/testdata`.
 - `init` writes a fully commented `config.toml` and a `Containerfile` with only `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}`
   (plus a commented install example in the base's package manager), then records them as trusted; it refuses if
   `.agent-sandbox/` exists. `--base` (one of the bases in section 3.3) is written to `config.toml` as `base`; without

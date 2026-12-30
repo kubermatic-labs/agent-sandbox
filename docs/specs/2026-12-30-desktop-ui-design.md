@@ -202,7 +202,8 @@ These come first and are useful for scripting without the app.
 
 - `containerId` is the full ID. `exitCode` is `null` while running and when the engine cannot tell.
 - `findings` lists recorded post-session findings whose path still exists. Without `--all`, everything is limited to
-  the current project, and `volumes` is omitted, as in the text output.
+  the current project, and `volumes` is omitted, as in the text output. Instead `projectId` and `projectRoot` name the
+  project, which the app needs when the user opens a subfolder or a project without a sandbox.
 
 The other commands:
 

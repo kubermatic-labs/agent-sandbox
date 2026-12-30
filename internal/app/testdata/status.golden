@@ -1,5 +1,7 @@
 {
   "version": 1,
+  "projectId": "shop-11111111",
+  "projectRoot": "/src/shop",
   "sandboxes": [
     {
       "name": "default",
