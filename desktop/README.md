@@ -21,8 +21,7 @@ make desktop-build
 desktop/dist/agent-sandbox-desktop
 ```
 
-On macOS the app is built for version 13 or newer. Sandboxes on the Mac itself need macOS 26, because Apple `container`
-does.
+On macOS the app needs version 26 or newer, as Apple `container` does.
 
 `make desktop-test` and `make desktop-lint` check the code. `go test -tags integration ./test` in `desktop/` runs the
 backend against a real sandbox.
