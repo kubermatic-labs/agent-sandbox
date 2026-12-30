@@ -46,6 +46,10 @@ type Volume struct {
 	Name string
 	Home bool   // the home volume, which receives the home seed
 	Dir  string // host directory on Apple container; "" means named runtime volume
+	// Parents are the directories between a named home volume's root and the
+	// mounts nested in it, relative and parents first. The runtime would
+	// create missing ones as root (spec 3.5).
+	Parents []string
 }
 
 // BinaryPath is where the agent-sandbox binary is mounted in the container.
@@ -167,7 +171,28 @@ func Build(in Input) (Plan, error) {
 			p.Env = append(p.Env, cv.EnvVar+"="+cv.Dst)
 		}
 	}
+	for i, v := range p.Volumes {
+		if v.Home && v.Dir == "" {
+			p.Volumes[i].Parents = nestedParents(p.Mounts, in.Home)
+		}
+	}
 	return p, nil
+}
+
+// nestedParents returns the directories that the mount at home must contain
+// for the mounts nested directly in it, relative to home and sorted.
+func nestedParents(ms []Mount, home string) []string {
+	var dirs []string
+	for i, m := range ms {
+		if best, _ := DeepestCover(ms, m.Dst, i, true); best < 0 || ms[best].Dst != home {
+			continue
+		}
+		for d := filepath.Dir(m.Dst); d != home; d = filepath.Dir(d) {
+			dirs = append(dirs, strings.TrimPrefix(d, home+"/"))
+		}
+	}
+	slices.Sort(dirs)
+	return slices.Compact(dirs)
 }
 
 // DeepestCover returns the deepest mount in ms whose destination strictly
