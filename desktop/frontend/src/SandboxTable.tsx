@@ -109,7 +109,7 @@ export function StopDialog({ host, sandbox, refresh, onClose }: StopProps) {
         tone="destructive"
         busy={busy}
       >
-        <CancelAction busy={busy} host={host} onCancel={cancel} />
+        <CancelAction busy={busy} onCancel={cancel} />
       </ConfirmDialog>
     </>
   );

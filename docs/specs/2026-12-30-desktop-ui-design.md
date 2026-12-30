@@ -399,7 +399,8 @@ shell, or the config's `command`, or one of the agents in 5.1. On macOS `start` 
 
 **Refreshing.** Each host is polled on its own, so a slow host does not delay others. After a failure the interval
 grows from 5 seconds to one minute. The last data stays visible, marked as outdated, and actions are disabled while
-disconnected. Cancelling a changing command only ends the wait: the host still finishes it, and the app says so.
+disconnected. A command that is cancelled or takes too long also ends on the host: `_remote run` ends it when its input
+ends, in the same way as section 7 says for local ones.
 
 **Setup.** The setup page (9.4) runs the same checks on the host, plus tmux and lingering. It can install or update the
 CLI in `~/.local/bin` from the release archive, checked against its checksum, after a click. Steps that need root are

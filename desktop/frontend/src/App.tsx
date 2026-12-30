@@ -195,6 +195,8 @@ function Main({ info, initialHosts, onSave }: { info: Info; initialHosts: Host[]
       result = { code: session.exitCode };
       void forgetSession(host.id, session.id).then(() => refresh(host.id), () => {}); // the tab says how it ended
     } else if (tab.lasting && (session || !now) && !('error' in result && !tab.startedAt)) {
+      // attach fails by itself, for example without tmux; 255 is ssh's own failure.
+      if (session && task.kind === 'attach' && 'code' in result && ![0, 255].includes(result.code)) return update(tab.key, { checking: false, result });
       if (session && tab.startedAt && Date.now() - tab.startedAt > STABLE) return attach(tab);
       result = { lost: true };
     }

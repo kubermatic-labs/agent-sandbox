@@ -109,13 +109,11 @@ export function useAction() {
 }
 
 /** For a confirmation dialog, whose own buttons are off while it is busy. */
-export function CancelAction({ busy, host, onCancel }: { busy: boolean; host: HostRef; onCancel: () => void }) {
+export function CancelAction({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
   if (!busy) return null;
   return (
     <div className="flex items-center justify-between gap-4 text-sm">
-      <span role="status">
-        {host.name ? 'Working. If you cancel, the app stops waiting, but the host still finishes the command.' : 'Working. If you cancel, the current step is still finished.'}
-      </span>
+      <span role="status">Working. If you cancel, the current step is still finished.</span>
       <Button size="sm" variant="outline" onClick={onCancel}>
         Cancel now
       </Button>

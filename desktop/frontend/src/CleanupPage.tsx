@@ -171,7 +171,7 @@ export function CleanupPage({ host, hosts, onHost, disabled, projects, root, ref
         busy={busy}
         verification={homes.length ? { value: only, label: `Type ${only} to confirm` } : undefined}
       >
-        <CancelAction busy={removal.busy} host={host} onCancel={removal.cancel} />
+        <CancelAction busy={removal.busy} onCancel={removal.cancel} />
       </ConfirmDialog>
     </div>
   );

@@ -69,7 +69,15 @@ func (r *Remote) do(ctx context.Context, q Request) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	res, err := run(ctx, r.command(ctx, r.client("-T", command)...), true)
+	cmd := r.command(ctx, r.client("-T", command)...)
+	if q.Op == "run" {
+		// The host ends the command when its input ends, so the pipe stays open
+		// until ssh has ended. sshd sends no signal without a terminal.
+		if _, err := cmd.StdinPipe(); err != nil {
+			return result{}, err
+		}
+	}
+	res, err := run(ctx, cmd, true)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return result{}, &Error{Disconnected, r.Name + " did not answer in time"}
 	}
@@ -96,8 +104,11 @@ func (r *Remote) client(tty, command string) []string {
 // unsupported describes a CLI that did not even print the marker.
 func unsupported(name string, res result) *Error {
 	msg := "The agent-sandbox on " + name + " cannot be used by the app. It may be too old."
-	if res.code == 127 {
+	switch res.code {
+	case 127:
 		msg = "agent-sandbox was not found on " + name + ", in the PATH of your login shell there."
+	case 2: // it knows _remote, but not this request
+		msg = "The agent-sandbox on " + name + " refused the app's request. The two may be too far apart in age."
 	}
 	if res.stderr != "" {
 		msg += "\n" + res.stderr
@@ -114,7 +125,8 @@ func (r *Remote) CheckDir(root string) error {
 	return nil
 }
 
-// Read runs a CLI command that changes nothing.
+// Read runs a CLI command that changes nothing. When ctx ends, the host ends
+// the command and everything it started.
 func (r *Remote) Read(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	res, err := r.do(ctx, Request{Op: "run", Dir: dir, Args: args})
 	if err != nil {
@@ -126,9 +138,8 @@ func (r *Remote) Read(ctx context.Context, dir string, args ...string) ([]byte, 
 	return res.stdout, nil
 }
 
-// Change runs a CLI command that changes something. When ctx ends, the app
-// stops waiting, but the command goes on until it is done: ssh has no way to
-// tell it to stop.
+// Change runs a CLI command that changes something. When ctx ends, it does not
+// wait any longer; the host finishes the step under way and starts no other.
 func (r *Remote) Change(ctx context.Context, dir string, args ...string) error {
 	_, err := r.Read(ctx, dir, args...)
 	return err

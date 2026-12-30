@@ -240,7 +240,7 @@ export function ProjectPage({ host, disabled, sessions, root, status, statusErro
             ? ' and any commits that are only on it'
             : removing.ahead > 0 && ` and its ${removing.ahead} new ${removing.ahead === 1 ? 'commit' : 'commits'}`}
         </label>
-        <CancelAction busy={removal.busy} host={host} onCancel={removal.cancel} />
+        <CancelAction busy={removal.busy} onCancel={removal.cancel} />
       </ConfirmDialog>
     </DetailPage>
   );

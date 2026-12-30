@@ -287,6 +287,19 @@ test('attaches again after a lost connection', async () => {
   await waitFor(() => expect(terminals).toHaveLength(3));
 });
 
+test('a session that cannot be attached to is not called lost', async () => {
+  (remote as Overview).sessions = [session()];
+  await start();
+  await click('Attach');
+  await waitFor(() => expect(terminals).toHaveLength(1));
+  act(() => terminals[0]!.onEnded({ code: 1 }));
+  expect(await screen.findByText('Ended (1)')).toBeVisible();
+  expect(screen.queryByText('Connection lost')).toBeNull();
+  expect(screen.queryByRole('button', { name: /again|Restart/ })).toBeNull();
+  await click('Close');
+  expect(await screen.findByRole('table', { name: 'Sessions on box' })).toBeVisible();
+});
+
 test('lists sessions after a restart of the app, and how they ended', async () => {
   (remote as Overview).sessions = [session({ attached: true }), session({ id: 'ended001', exitCode: -1, name: 'dev' })];
   await start();

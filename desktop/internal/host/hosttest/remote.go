@@ -47,7 +47,8 @@ func Main(m *testing.M) {
 //
 //	status.json, check.json, version.json   replace an answer
 //	old        the CLI knows no _remote
-//	slow       `status` takes that many seconds
+//	slow       `status` waits for a process that takes that many seconds
+//	steps      a changing command takes 20 steps of half a second
 //	fail       `status` fails with this message
 //	net        what ssh meets: refused, denied, unknown, changed or hang
 type Host struct {
@@ -115,6 +116,17 @@ func (h Host) log(format string, args ...any) {
 func (h Host) Log() []string {
 	s, _ := h.read("log")
 	return strings.Split(s, "\n")
+}
+
+// Eventually waits up to five seconds for something on the host.
+func Eventually(ok func() bool) bool {
+	for range 100 {
+		if ok() {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return ok()
 }
 
 type request struct {
@@ -229,13 +241,30 @@ func (h Host) remote(args []string) int {
 }
 
 func (h Host) run(q request, answer func(name, text string) int, fail func(int, string, ...any) int) int {
+	// As the real one, it ends a command when its input ends: a query at once,
+	// with what it started, and a change after the step under way.
+	ended := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, os.Stdin); close(ended) }()
 	switch strings.Join(q.Args, " ") {
 	case "version --json":
 		return answer("version.json", `{"version":1,"cliVersion":"v1.2.3"}`)
 	case "status --all --json":
 		if s, ok := h.read("slow"); ok {
-			n, _ := strconv.Atoi(s)
-			time.Sleep(time.Duration(n) * time.Second)
+			engine := exec.Command("sleep", s) // a hanging podman
+			if err := engine.Start(); err != nil {
+				return fail(1, "%v", err)
+			}
+			h.log("engine %d", engine.Process.Pid)
+			done := make(chan struct{})
+			go func() { _ = engine.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-ended:
+				_ = engine.Process.Kill()
+				<-done
+				h.log("query ended")
+				return 143
+			}
 		}
 		if s, ok := h.read("fail"); ok {
 			return fail(1, "%s", s)
@@ -257,6 +286,19 @@ func (h Host) run(q request, answer func(name, text string) int, fail func(int, 
 	}
 	if q.Args[0] == "logs" {
 		return answer("logs", "a log")
+	}
+	if _, ok := h.read("steps"); ok {
+		for i := range 20 {
+			h.log("step %d", i)
+			time.Sleep(500 * time.Millisecond)
+			h.log("did %d", i)
+			select {
+			case <-ended:
+				h.log("change ended")
+				return 143
+			default:
+			}
+		}
 	}
 	return 0
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,6 +276,37 @@ func TestCancelKeepsTheConnection(t *testing.T) {
 		if name == "cancel" && !errors.Is(err, context.Canceled) || name == "timeout" && KindOf(err) != Disconnected {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Nothing of the queries is left on the host.
+	if !hosttest.Eventually(func() bool { return strings.Count(strings.Join(h.Log(), "\n"), "query ended") == 2 }) {
+		t.Errorf("%q", h.Log())
+	}
+	engines := 0
+	for _, l := range h.Log() {
+		var pid int
+		if n, _ := fmt.Sscanf(l, "engine %d", &pid); n == 1 {
+			engines++
+			if syscall.Kill(pid, 0) == nil {
+				t.Errorf("%q still runs", l)
+			}
+		}
+	}
+	if engines != 2 {
+		t.Errorf("%q", h.Log())
+	}
+
+	// A change finishes its step.
+	h.Set(t, "steps", "")
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	if err := r.Change(ctx, "", "stop", "-n", "dev"); err == nil {
+		t.Error("the change was not cancelled")
+	}
+	if !hosttest.Eventually(func() bool { return slices.Contains(h.Log(), "change ended") }) {
+		t.Errorf("%q", h.Log())
+	}
+	if all := strings.Join(h.Log(), "\n"); strings.Count(all, "step ") != strings.Count(all, "did ") || strings.Contains(all, "step 19") {
+		t.Errorf("%q", h.Log())
 	}
 	if p := processes(t, r); len(p) != 2 { // the connection and the session
 		t.Errorf("%q", p)
