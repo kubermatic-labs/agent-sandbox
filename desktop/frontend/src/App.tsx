@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
-  connect, forgetProject, message, onQuit, pickProject, profiles, saveSettings, setupChecks, stopSandbox,
+  connect, forgetProject, message, onQuit, onTray, pickProject, profiles, saveSettings, setupChecks, stopSandbox,
   type Check, type Info, type Overview, type Sandbox, type Settings, type Task,
 } from './api';
 import { CleanupPage } from './CleanupPage';
@@ -16,6 +16,7 @@ import { ProfilesPage } from './ProfilesPage';
 import { ProjectPage } from './ProjectPage';
 import { QuitDialog } from './QuitDialog';
 import { SandboxList } from './SandboxList';
+import { StopDialog } from './SandboxTable';
 import { SettingsPage } from './SettingsPage';
 import { SetupPage } from './SetupPage';
 import { TaskTab } from './TaskTab';
@@ -115,6 +116,18 @@ function Main({ info, onSave }: { info: Info; onSave: (settings: Settings) => Pr
 
   const openLogs = (s: Sandbox) => setView({ page: 'logs', root: s.projectRoot, name: s.name, back: view });
 
+  const [stopping, setStopping] = useState<Sandbox>(); // chosen in the tray
+  useEffect(
+    () =>
+      onTray(({ action, root, name }) => {
+        const sandbox = status?.sandboxes.find((s) => s.projectRoot === root && s.name === name);
+        if (!sandbox) return;
+        if (action === 'open') newSession(root, sandbox);
+        else setStopping(sandbox);
+      }),
+    [status, newSession],
+  );
+
   const running = tabs.filter((t) => !t.result);
   useEffect(() => onQuit(() => setQuitting(true)), []);
 
@@ -192,6 +205,7 @@ function Main({ info, onSave }: { info: Info; onSave: (settings: Settings) => Pr
             </Button>
           </div>
         )}
+        <StopDialog sandbox={stopping} refresh={refresh} onClose={() => setStopping(undefined)} />
         {left && (
           <Alert
             tone="warning"

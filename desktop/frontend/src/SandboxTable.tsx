@@ -19,11 +19,8 @@ const GIT: Record<string, string> = { ro: 'Read-only', worktree: 'Worktree' };
 
 export function SandboxTable({ label, sandboxes, missing, refresh, onSession, onLogs }: Props) {
   const [stopping, setStopping] = useState<Sandbox>();
-  const { busy, error, run } = useAction();
-  const count = stopping?.sessions;
   return (
     <>
-      <CommandError title="The sandbox could not be stopped" error={error} />
       <Table aria-label={label}>
         <TableHeader>
           <TableRow>
@@ -68,17 +65,35 @@ export function SandboxTable({ label, sandboxes, missing, refresh, onSession, on
           ))}
         </TableBody>
       </Table>
+      <StopDialog sandbox={stopping} refresh={refresh} onClose={() => setStopping(undefined)} />
+    </>
+  );
+}
+
+interface StopProps {
+  sandbox?: Sandbox;
+  refresh: () => Promise<unknown>;
+  onClose: () => void;
+}
+
+/** Asks before it stops a sandbox. */
+export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
+  const { busy, error, run } = useAction();
+  const count = sandbox?.sessions;
+  return (
+    <>
+      <CommandError title="The sandbox could not be stopped" error={error} />
       <ConfirmDialog
-        open={!!stopping}
-        onOpenChange={(open) => !open && !busy && setStopping(undefined)}
+        open={!!sandbox}
+        onOpenChange={(open) => !open && !busy && onClose()}
         onConfirm={() =>
-          stopping &&
-          void run(() => stopSandbox(stopping.projectRoot, stopping.name)).then(async () => {
+          sandbox &&
+          void run(() => stopSandbox(sandbox.projectRoot, sandbox.name)).then(async () => {
             await refresh();
-            setStopping(undefined);
+            onClose();
           })
         }
-        title={`Stop sandbox ${visible(stopping?.name ?? '')} of ${visible(folderName(stopping?.projectRoot ?? ''))}?`}
+        title={`Stop sandbox ${visible(sandbox?.name ?? '')} of ${visible(folderName(sandbox?.projectRoot ?? ''))}?`}
         description={
           count === 0
             ? 'It has no open sessions.'

@@ -75,6 +75,9 @@ type UI interface {
 	PickFolder(title string) (string, error)
 	// OpenURL opens a page in the user's browser.
 	OpenURL(url string) error
+	// SetTray shows a tray icon with a menu of these sandboxes, or hides it if
+	// show is false.
+	SetTray(show bool, running []TraySandbox)
 	// Quit ends the app if MayQuit agrees.
 	Quit()
 }
@@ -86,6 +89,7 @@ type App struct {
 	terms *terminal.Manager
 
 	mu       sync.Mutex
+	running  []TraySandbox
 	env      []string // the user's login shell environment
 	store    *store.Store
 	client   *cli.Client
@@ -203,7 +207,11 @@ func (a *App) SaveSettings(s store.Settings) error {
 			return err
 		}
 	}
-	return st.SetSettings(s)
+	if err := st.SetSettings(s); err != nil {
+		return err
+	}
+	a.updateTray(s.Tray, nil)
+	return nil
 }
 
 func (a *App) checker() setup.Checker {
@@ -263,6 +271,7 @@ func (a *App) Status(ctx context.Context, host string) (overview.Overview, error
 			return overview.Overview{}, err
 		}
 	}
+	a.updateTray(st.Settings().Tray, &o)
 	return o, nil
 }
 

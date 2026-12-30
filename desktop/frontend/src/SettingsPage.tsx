@@ -1,4 +1,4 @@
-import { Button, PageHeader, Section } from '@kubermatic/ui-kit';
+import { Button, Checkbox, PageHeader, Section } from '@kubermatic/ui-kit';
 
 import { setupChecks, type Info, type Settings, type Task } from './api';
 import { Checks } from './Checks';
@@ -47,6 +47,15 @@ export function SettingsPage({ info, busy, onSave, onTask }: Props) {
             WebGL is faster, but shows a blank terminal with some graphics drivers. It applies to terminals you open from now on.
           </p>
         </div>
+      </Section>
+      <Section title="System tray">
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={settings.tray} onCheckedChange={(on) => change({ tray: on === true })} />
+          Show running sandboxes in the system tray
+        </label>
+        {info.platform === 'linux' && (
+          <p className="text-muted-foreground mt-2 text-sm">Some desktops show no tray icons. If you turn it off, the icon goes away when the app restarts.</p>
+        )}
       </Section>
       <Section
         title="Diagnostics"

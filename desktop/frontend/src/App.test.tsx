@@ -150,6 +150,20 @@ test('removing a worktree with changes needs its name', async () => {
   expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
 });
 
+test('a choice in the tray menu asks first', async () => {
+  await start();
+  const choose = (action: 'open' | 'stop', name = 'default') => act(() => api.onTray.mock.lastCall![0]({ action, root: '/src/blog', name }));
+  choose('stop', 'gone meanwhile');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  choose('stop');
+  await click('Stop sandbox');
+  expect(api.stopSandbox).toHaveBeenCalledWith('/src/blog', 'default');
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  choose('open');
+  await click('Open session');
+  await waitFor(() => expect(terminals[0]!.task).toMatchObject({ kind: 'session', root: '/src/blog', name: 'default' }));
+});
+
 test('shows a log as text, and an error', async () => {
   await start();
   api.logs.mockResolvedValueOnce(`rules loaded\ndenied ${HOSTILE}\n`);
@@ -374,6 +388,8 @@ test('saves settings, and connects again for another CLI', async () => {
   expect(api.saveSettings).toHaveBeenLastCalledWith({ ...info.settings, theme: 'dark', cliPath: '/opt/agent-sandbox' });
   await waitFor(() => expect(api.connect.mock.calls.length).toBe(before + 1));
 
+  await user.click(await screen.findByRole('checkbox', { name: /system tray/ }));
+  expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ tray: false }));
   await user.click(await screen.findByRole('combobox', { name: /Theme/ }));
   await user.click(await screen.findByRole('option', { name: 'Light' }));
   await waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ theme: 'light' })));

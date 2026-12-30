@@ -30,9 +30,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	service := backend.New(desktop{})
+	icons := &tray{}
+	service := backend.New(desktop{icons})
 	app := application.New(application.Options{
 		Name:     "agent-sandbox",
+		Icon:     icon,
 		Services: []application.Service{application.NewService(service)},
 		Assets: application.AssetOptions{
 			Handler:        application.AssetFileServerFS(dist),
@@ -60,6 +62,8 @@ func main() {
 		URL:                        "/",
 		DefaultContextMenuDisabled: true,
 	})
+	icons.show = func() { window.Show().Focus() }
+	icons.choose = func(action string, s backend.TraySandbox) { backend.ChooseInTray(service, action, s) }
 	window.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !backend.MayQuit(service) {
 			e.Cancel()
@@ -78,7 +82,7 @@ func withPolicy(next http.Handler) http.Handler {
 }
 
 // desktop is the backend's UI.
-type desktop struct{}
+type desktop struct{ tray *tray }
 
 func (desktop) Emit(name string, data any) { application.Get().Event.Emit(name, data) }
 
@@ -88,5 +92,7 @@ func (desktop) PickFolder(title string) (string, error) {
 }
 
 func (desktop) OpenURL(url string) error { return application.Get().Browser.OpenURL(url) }
+
+func (d desktop) SetTray(show bool, running []backend.TraySandbox) { d.tray.set(show, running) }
 
 func (desktop) Quit() { application.Get().Quit() }

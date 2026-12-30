@@ -23,6 +23,7 @@ type fakeUI struct {
 	folder string
 	url    string
 	quits  int
+	tray   string
 }
 
 func (u *fakeUI) Emit(name string, data any) {
@@ -44,7 +45,10 @@ func (u *fakeUI) seen(name string) bool {
 
 func (u *fakeUI) PickFolder(string) (string, error) { return u.folder, nil }
 func (u *fakeUI) OpenURL(url string) error          { u.url = url; return nil }
-func (u *fakeUI) Quit()                             { u.quits++ }
+func (u *fakeUI) SetTray(show bool, running []TraySandbox) {
+	u.tray = fmt.Sprint(show, running)
+}
+func (u *fakeUI) Quit() { u.quits++ }
 
 // world has a fake CLI in PATH and returns what connect needs.
 func world(t *testing.T, script string) (a *App, env []string, home, bin string) {

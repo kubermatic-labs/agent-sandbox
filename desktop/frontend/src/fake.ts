@@ -51,5 +51,6 @@ export const api = {
   prune: vi.fn<typeof API.prune>(async () => {}),
   closeTask: vi.fn<typeof API.closeTask>(async () => {}),
   quit: vi.fn<typeof API.quit>(async () => {}),
+  onTray: vi.fn<typeof API.onTray>(() => () => {}),
   onQuit: vi.fn<typeof API.onQuit>(() => () => {}),
 };

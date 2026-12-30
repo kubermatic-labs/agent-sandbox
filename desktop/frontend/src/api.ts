@@ -144,6 +144,16 @@ export const quit = (force: boolean) => call<void>('Quit', force);
 /** The user wants to quit while tasks run. Returns a function that ends the subscription. */
 export const onQuit = (listener: () => void): (() => void) => Events.On('app:quit', listener);
 
+export interface TrayAction {
+  action: 'open' | 'stop';
+  root: string;
+  name: string;
+}
+
+/** The user chose something in the tray menu. Returns a function that ends the subscription. */
+export const onTray = (listener: (action: TrayAction) => void): (() => void) =>
+  Events.On('app:tray', (e: { data: TrayAction }) => listener(e.data));
+
 type TerminalEvent = { data: Uint8Array } | { exit: number };
 type Listener = (event: TerminalEvent) => void;
 
