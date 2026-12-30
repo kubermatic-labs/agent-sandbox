@@ -51,7 +51,7 @@ func TestBuildRO(t *testing.T) {
 			{Src: "asb-proj-1a2b3c4d-npm", Dst: "/cache/npm", Volume: true},
 		},
 		Volumes: []Volume{
-			{Name: "asb-proj-1a2b3c4d-home", Home: true},
+			{Name: "asb-proj-1a2b3c4d-home", Home: true, Parents: []string{".kube", "src"}},
 			{Name: "asb-proj-1a2b3c4d-go-mod"},
 			{Name: "asb-proj-1a2b3c4d-go-build"},
 			{Name: "asb-proj-1a2b3c4d-npm"},
@@ -320,6 +320,21 @@ func TestOverlayAncestorsSkipsNamedVolume(t *testing.T) {
 	}
 	if got := OverlayAncestors(p.Mounts); len(got) != 0 {
 		t.Errorf("OverlayAncestors = %q, want none for runtime named-volume provider", got)
+	}
+}
+
+func TestNestedParents(t *testing.T) {
+	ms := []Mount{
+		{Dst: "/home/u/.cache/x/proj"},
+		{Dst: "/home/u/.cache/x/proj/deep/er/.git", RO: true}, // inside the project mount
+		{Dst: "/home/u/.cache/y"},
+		{Dst: "/home/u/top"},
+		{Dst: "/home/user2/a/b"},
+		{Dst: "/opt/a/b"},
+		{Dst: "/home/u", Volume: true},
+	}
+	if diff := cmp.Diff([]string{".cache", ".cache/x"}, nestedParents(ms, "/home/u")); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
 	}
 }
 

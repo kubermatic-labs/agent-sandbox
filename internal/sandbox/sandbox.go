@@ -578,6 +578,20 @@ func (s *Sandbox) ensureRuntimeVolume(ctx context.Context, v mounts.Volume) erro
 		return err
 	}
 	defer unlock()
+	if err := s.initRuntimeVolume(ctx, v); err != nil {
+		return err
+	}
+	if e, ok := s.Engine.(volumeDirEnsurer); ok && len(v.Parents) > 0 {
+		if err := e.EnsureVolumeDirs(ctx, v.Name, v.Parents, s.UID, s.GID, s.VolumeImage, labels.VolumeInit(v.Name, s.VolumeLabels)); err != nil {
+			return fmt.Errorf("preparing the parent directories of mounts in volume %s: %w", v.Name, err)
+		}
+	}
+	return nil
+}
+
+// initRuntimeVolume creates and initializes a named volume if needed. The
+// caller holds the volume lock.
+func (s *Sandbox) initRuntimeVolume(ctx context.Context, v mounts.Volume) error {
 	ok, err := s.Engine.VolumeExists(ctx, v.Name)
 	if err != nil {
 		return err
@@ -667,6 +681,12 @@ func (s *Sandbox) removeVolumeHelpers(ctx context.Context, volume string) error 
 // starts a one-shot container.
 type volumeMarkerChecker interface {
 	VolumeInitialized(ctx context.Context, volume string) (bool, error)
+}
+
+// volumeDirEnsurer is implemented by engines whose runtime creates the missing
+// parent directories of nested mounts as root.
+type volumeDirEnsurer interface {
+	EnsureVolumeDirs(ctx context.Context, volume string, dirs []string, uid, gid int, image string, labels map[string]string) error
 }
 
 // initVolume initializes one runtime volume. created reports whether this

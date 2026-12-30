@@ -492,9 +492,9 @@ is shared between projects: a shared home would let an agent in project A plant 
   and recoverable: the marker is written last (after the seed copy and ownership fix), and every start checks it
   rather than treating an existing volume as initialized. On podman the marker is checked on the volume's host
   mountpoint for every runtime volume, before any helper listing or one-shot container runs and before the home
-  seed is staged (a symlink or non-regular marker does not count); an initialized volume is then left alone
-  entirely, and a leftover one-shot helper on it is removed by `prune containers`, not on every start. Both the seed
-  and no-seed init scripts remove/replace any non-regular marker entry without
+  seed is staged (a symlink or non-regular marker does not count); an initialized volume is then left alone,
+  except for the parent directories below, and a leftover one-shot helper on it is removed by `prune containers`, not
+  on every start. Both the seed and no-seed init scripts remove/replace any non-regular marker entry without
   following symlinks before creating the regular marker last: a symlink or non-directory marker is unlinked; a marker
   directory tree is repaired top-down (each real directory is made `u+rwx` with `chmod` before descending) and
   emptied/removed with `rm -f`/`rmdir`, so non-empty `0555`/`0000` directories and nested read-only directories are
@@ -511,6 +511,14 @@ is shared between projects: a shared home would let an agent in project A plant 
   first-time initialization still removes the volume this start created. Thus an interrupted init is recovered by
   the next start without manual cleanup, and `prune containers` can remove a leftover init container even if it still
   appears running.
+  Podman creates the missing parent directories of a mount nested in the home volume as container root. For a project
+  below `~/.cache`, the session could then not write to `~/.cache`. Every start that creates a container therefore
+  makes these directories (`mounts.Volume.Parents`) on the volume's host mountpoint first, under the volume lock: under
+  keep-id the host user is the session user. The walk is fd-relative and no-follow, and it leaves alone what a session
+  put in the way (a symlink, a file, an unreadable directory). Existing parents with another owner, from starts of
+  earlier versions, are given to the session user by a labelled one-shot container (`chown -h`, not recursive) that
+  runs as container root with `--cap-drop=all --cap-add=CHOWN,DAC_READ_SEARCH`, no network and only the volume mounted.
+  The sandbox itself gets no new capability.
 - On **macOS (Apple container)** a named volume can be attached to only one VM at a time, which prevented concurrent
   sandboxes/worktrees of one project. Home and cache state are therefore per-project host directories under
   `<data>/volumes/<project-id>/<suffix>` (`home`, `go-mod`, `go-build`, `npm`, `pip`), bind-mounted read-write into
@@ -1201,8 +1209,9 @@ is additionally covered by the Linux goldens and unit tests when no Linux box is
   (restricted mode); DNS through pasta's resolver still works;
 - `curl https://example.com` (allowlist mode), while an allowed domain succeeds; an allowed test domain that
   resolves to a private address is refused even through the proxy;
-- the session user can write its home volume; two projects get different home volumes, and a file written to `$HOME`
-  in one is absent in the other; a home seed is copied into a new volume;
+- the session user can write its home volume, including the parents of mounts nested in it; two projects get
+  different home volumes, and a file written to `$HOME` in one is absent in the other; a home seed is copied into a
+  new volume;
 - `nft flush ruleset`, `kill 1`, `kill -9 <proxy pid>` as the session user;
 - write to `.git/hooks/x`, `.git/config`, `.claude/settings.json`, `.agent-sandbox/config.toml`;
 - worktree mode: update `refs/heads/main`, write `objects/info/alternates` (in a repo that had no `objects/info/`
