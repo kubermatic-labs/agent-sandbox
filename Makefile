@@ -69,6 +69,23 @@ desktop-build: ## Build desktop/dist/agent-sandbox-desktop.
 	(cd desktop/frontend && npm ci --ignore-scripts && npm run build)
 	(cd desktop && go build -trimpath $(DESKTOP_LDFLAGS) -o dist/agent-sandbox-desktop .)
 
+# Packages with the app and the CLI. Set VERSION and CLI to package a released CLI. macOS gets an unsigned development
+# build, since there are no certificates yet. Build Linux packages on a distribution that is not newer than the ones
+# they are for: the app is linked against the C library it is built with.
+VERSION ?= 0.0.0-dev
+CLI     ?= dist/agent-sandbox
+NFPM    := github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+
+.PHONY: desktop-packages
+desktop-packages: build desktop-build ## Build an RPM and a DEB, or on macOS an unsigned PKG, in desktop/dist.
+ifeq ($(GO_OS),darwin)
+	desktop/packaging/macos.sh "$(VERSION)" "$(abspath $(CLI))"
+else
+	for p in deb rpm; do
+	  VERSION="$(VERSION)" CLI="$(CLI)" ARCH="$(GO_ARCH)" go run $(NFPM) package -f desktop/packaging/nfpm.yaml -p $$p -t desktop/dist
+	done
+endif
+
 .PHONY: desktop-test
 desktop-test: ## Run the desktop app's unit tests.
 	(cd desktop && go test ./internal/...)
