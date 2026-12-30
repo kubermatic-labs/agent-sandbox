@@ -46,4 +46,6 @@ Not tested yet, so the choice between Wails and Electron is still open:
 - a real desktop with Wayland, a graphics card, and an NVIDIA card in particular
 - macOS
 - a full session with `claude` and `opencode`, including mouse, paste and input methods
-- sessions in tmux over SSH
+
+The design for remote hosts, sessions in tmux over SSH, was tested without the app and works. Section 5.7 of the design
+has the results.
