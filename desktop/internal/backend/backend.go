@@ -297,6 +297,25 @@ func (a *App) TrustState(ctx context.Context, host, root string) (string, error)
 	return c.TrustState(ctx, root)
 }
 
+// Profiles lists the credential profiles: names of profiles and variables,
+// never values.
+func (a *App) Profiles(ctx context.Context, host string) ([]cli.Profile, error) {
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return c.Profiles(ctx)
+}
+
+// Logout removes a credential profile from the keychain.
+func (a *App) Logout(ctx context.Context, host, name string) error {
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return err
+	}
+	return c.Logout(ctx, name)
+}
+
 // OpenTask starts a session or another interactive command in a new terminal
 // and returns the terminal's ID.
 func (a *App) OpenTask(ctx context.Context, host string, t cli.Task, cols, rows uint16) (string, error) {

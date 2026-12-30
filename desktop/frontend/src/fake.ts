@@ -38,6 +38,8 @@ export const api = {
   worktrees: vi.fn<typeof API.worktrees>(async () => golden('worktree-list').worktrees),
   removeWorktree: vi.fn<typeof API.removeWorktree>(async () => {}),
   trustState: vi.fn<typeof API.trustState>(async () => 'trusted'),
+  profiles: vi.fn<typeof API.profiles>(async () => golden('profiles').profiles),
+  logout: vi.fn<typeof API.logout>(async () => {}),
   closeTask: vi.fn<typeof API.closeTask>(async () => {}),
   quit: vi.fn<typeof API.quit>(async () => {}),
   onQuit: vi.fn<typeof API.onQuit>(() => () => {}),

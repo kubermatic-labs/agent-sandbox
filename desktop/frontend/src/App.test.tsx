@@ -176,7 +176,7 @@ test('a session has a valid name and git mode', async () => {
   await user.clear(name);
   await user.type(name, 'dev');
   await click('Open session');
-  await waitFor(() => expect(terminals[0]!.task).toEqual({ kind: 'session', root: '/src/shop', name: 'dev', git: '', agent: '' }));
+  await waitFor(() => expect(terminals[0]!.task).toEqual({ kind: 'session', root: '/src/shop', name: 'dev', git: '', agent: '', profile: '' }));
 });
 
 test('a session joining a sandbox keeps its git mode', async () => {
@@ -224,6 +224,31 @@ test('shows what a session left behind, outside its terminal', async () => {
   await click('Stop sandbox');
   await waitFor(() => expect(screen.queryByText(/still busy/)).toBeNull());
   expect(api.stopSandbox).toHaveBeenCalledWith('/src/shop', 'default');
+});
+
+test('lists credentials without values, logs in in a terminal and logs out', async () => {
+  await start();
+  expect(api.profiles).not.toHaveBeenCalled(); // it may ask to unlock the keychain
+  await click('Credentials');
+  expect(await screen.findByText('A_KEY, B_TOKEN')).toBeVisible();
+  await expectAccessible();
+
+  await click('Log in');
+  await user.type(await screen.findByRole('textbox', { name: 'Name' }), 'team');
+  await expectAccessible();
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Continue in terminal' }));
+  await waitFor(() => expect(terminals[0]!.task).toEqual({ kind: 'login', root: '', profile: 'team', preset: '' }));
+  api.profiles.mockResolvedValue([{ name: 'team', variables: [], invalid: true }]);
+  act(() => terminals[0]!.onEnded({ code: 0 }));
+  await click('Close');
+  expect(await screen.findByText('Unreadable')).toBeVisible();
+
+  await click('Log out');
+  expect(api.logout).not.toHaveBeenCalled();
+  api.logout.mockRejectedValueOnce('the keychain is locked');
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Log out' }));
+  expect(api.logout).toHaveBeenCalledWith('team');
+  expect(await screen.findByText('the keychain is locked')).toBeInTheDocument();
 });
 
 test('quitting ends the sessions first, and can be forced', async () => {

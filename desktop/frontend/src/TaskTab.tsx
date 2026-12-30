@@ -22,7 +22,7 @@ export function TaskTab({ tab, active, onStarted, onEnded, onEnd, onRestart, onC
       <header className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="font-medium">{tab.title}</h1>
-          <p className="text-muted-foreground truncate text-xs">{visible(tab.task.root)}</p>
+          <p className="text-muted-foreground truncate text-xs">{visible(tab.task.root) || 'The terminal hides what you type or paste for a value.'}</p>
         </div>
         {result ? (
           <StatusBadge tone={'code' in result && result.code === 0 ? 'neutral' : 'error'}>

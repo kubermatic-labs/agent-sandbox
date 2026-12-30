@@ -4,10 +4,11 @@ import {
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { connect, forgetProject, message, onQuit, pickProject, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
-import { CommandError, FindingsAlert, useAction } from './common';
+import { connect, forgetProject, message, onQuit, pickProject, profiles, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
+import { CommandError, FindingsAlert, useAction, useLoad } from './common';
 import { LogsPage } from './LogsPage';
 import { NewSession, type SessionDraft } from './NewSession';
+import { ProfilesPage } from './ProfilesPage';
 import { ProjectPage } from './ProjectPage';
 import { QuitDialog } from './QuitDialog';
 import { SandboxList } from './SandboxList';
@@ -16,7 +17,7 @@ import { folderName, visible } from './text';
 import { useStatus } from './useStatus';
 import { useTasks, type Result, type Tab } from './useTasks';
 
-type View = { page: 'sandboxes' } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
+type View = { page: 'sandboxes' } | { page: 'profiles' } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
 
 const HOME: View = { page: 'sandboxes' };
 const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projectId, f.path, f.reason]);
@@ -73,6 +74,13 @@ function Main({ info }: { info: Info }) {
   const { tabs, open, update, remove, restart, started, end } = useTasks();
   const fresh = useNewFindings(status);
 
+  // Reading the keychain can ask the user to unlock it, so it waits until needed.
+  const [needProfiles, setNeedProfiles] = useState(false);
+  const credentials = useLoad(useCallback(async () => (needProfiles ? profiles() : undefined), [needProfiles]));
+  useEffect(() => {
+    if (draft || view.page === 'profiles') setNeedProfiles(true);
+  }, [draft, view.page]);
+
   const openTask = useCallback((task: Task) => setView({ page: 'tab', key: open(task) }), [open]);
   const newSession = useCallback(
     (root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => setDraft({ root, name: sandbox?.name, git: sandbox?.gitMode }),
@@ -88,6 +96,7 @@ function Main({ info }: { info: Info }) {
     update(tab.key, { result });
     setGeneration((n) => n + 1);
     const now = await refresh();
+    if (tab.task.kind === 'login') void credentials.reload();
     if (tab.task.kind !== 'session') return;
     const others = tabs.some((t) => t.key !== tab.key && !t.result && t.task.root === tab.task.root && t.task.name === tab.task.name);
     const sandbox = now?.sandboxes.find((s) => s.projectRoot === tab.task.root && s.name === tab.task.name);
@@ -108,6 +117,11 @@ function Main({ info }: { info: Info }) {
                 <SidebarMenuItem>
                   <SidebarMenuButton isActive={['sandboxes', 'project', 'logs'].includes(view.page)} onClick={() => setView(HOME)}>
                     Sandboxes
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={view.page === 'profiles'} onClick={() => setView({ page: 'profiles' })}>
+                    Credentials
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>
@@ -208,6 +222,9 @@ function Main({ info }: { info: Info }) {
           />
         )}
         {view.page === 'logs' && <LogsPage root={view.root} name={view.name} onBack={() => setView(view.back)} />}
+        {view.page === 'profiles' && (
+          <ProfilesPage profiles={credentials.data} error={credentials.error} reload={credentials.reload} onTask={openTask} />
+        )}
         <div className={view.page === 'tab' ? 'min-h-0 flex-1' : undefined}>
           {tabs.map((t) => (
             <TaskTab
@@ -220,7 +237,7 @@ function Main({ info }: { info: Info }) {
               onRestart={() => setView({ page: 'tab', key: restart(t.key) })}
               onClose={() => {
                 remove(t.key);
-                setView(t.task.kind === 'session' ? HOME : { page: 'project', root: t.task.root });
+                setView(t.task.kind === 'session' ? HOME : t.task.kind === 'login' ? { page: 'profiles' } : { page: 'project', root: t.task.root });
               }}
             />
           ))}
@@ -229,6 +246,7 @@ function Main({ info }: { info: Info }) {
       {draft && (
         <NewSession
           draft={draft}
+          profiles={credentials.data}
           onClose={() => setDraft(undefined)}
           onOpen={(task) => {
             setDraft(undefined);

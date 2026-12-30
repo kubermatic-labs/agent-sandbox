@@ -1,10 +1,10 @@
 import { Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Field, FilterSelect, Input } from '@kubermatic/ui-kit';
 import { useState } from 'react';
 
-import type { Task } from './api';
+import type { Profile, Task } from './api';
 import { folderName, visible } from './text';
 
-const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/; // the CLI's rule
+export const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/; // the CLI's rule
 
 export interface SessionDraft {
   root: string;
@@ -15,15 +15,18 @@ export interface SessionDraft {
 
 interface Props {
   draft: SessionDraft;
+  /** Undefined while they are read from the keychain. */
+  profiles?: Profile[];
   onClose: () => void;
   onOpen: (task: Task) => void;
 }
 
 /** Asks for a session's options. The CLI checks them again. */
-export function NewSession({ draft, onClose, onOpen }: Props) {
+export function NewSession({ draft, profiles, onClose, onOpen }: Props) {
   const [name, setName] = useState(draft.name ?? 'default');
   const [git, setGit] = useState(draft.git ?? '');
   const [agent, setAgent] = useState('');
+  const [profile, setProfile] = useState('');
   const invalid = !NAME.test(name)
     ? 'Use up to 31 lowercase letters, digits and hyphens, starting with a letter or digit.'
     : git && !draft.name && name === 'default'
@@ -35,7 +38,7 @@ export function NewSession({ draft, onClose, onOpen }: Props) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!invalid) onOpen({ kind: 'session', root: draft.root, name, git, agent });
+            if (!invalid) onOpen({ kind: 'session', root: draft.root, name, git, agent, profile });
           }}
         >
           <DialogHeader>
@@ -55,6 +58,15 @@ export function NewSession({ draft, onClose, onOpen }: Props) {
                 { value: 'claude', label: 'claude' },
                 { value: 'opencode', label: 'opencode' },
                 { value: 'pi', label: 'pi' },
+              ]}
+            />
+            <FilterSelect
+              label="Credentials"
+              value={profile}
+              onValueChange={setProfile}
+              options={[
+                { value: '', label: 'As configured' },
+                ...(profiles ?? []).filter((p) => !p.invalid).map((p) => ({ value: p.name, label: visible(p.name) })),
               ]}
             />
             {!draft.name && (

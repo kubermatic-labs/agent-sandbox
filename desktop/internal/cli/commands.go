@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 )
@@ -111,17 +112,46 @@ func (c *Client) TrustState(ctx context.Context, root string) (string, error) {
 	return out.State, nil
 }
 
+// Profile is one entry of `profiles --json`. The CLI never reports values.
+type Profile struct {
+	Name      string   `json:"name"`
+	Variables []string `json:"variables"`
+	Invalid   bool     `json:"invalid"`
+}
+
+// Profiles lists the credential profiles in the keychain.
+func (c *Client) Profiles(ctx context.Context) ([]Profile, error) {
+	var out struct {
+		Profiles []Profile `json:"profiles"`
+	}
+	err := c.queryFor(ctx, keychainTimeout, os.TempDir(), &out, "profiles", "--json")
+	return out.Profiles, err
+}
+
+// Logout removes a credential profile from the keychain.
+func (c *Client) Logout(ctx context.Context, name string) error {
+	if err := checkName("profile", name); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, os.TempDir(), "logout", name)
+	return err
+}
+
+// Presets are the CLI's login presets; "" asks for variable names too.
+var Presets = []string{"", "claude", "opencode"}
+
 // Agents are the programs a session can start with; "" is a shell.
 var Agents = []string{"", "claude", "opencode", "pi"}
 
 // Task is a command that runs in a terminal tab.
 type Task struct {
-	Kind    string `json:"kind"`    // session, build, init or trust
-	Root    string `json:"root"`    // project
+	Kind    string `json:"kind"`    // session, build, init, trust or login
+	Root    string `json:"root"`    // project; not for login
 	Name    string `json:"name"`    // sandbox
 	Git     string `json:"git"`     // "" for the config's mode, ro or worktree
 	Profile string `json:"profile"` // "" for the config's
 	Agent   string `json:"agent"`   // one of Agents
+	Preset  string `json:"preset"`  // for login: one of Presets
 }
 
 // TaskCommand returns the unstarted command for t.
@@ -153,6 +183,19 @@ func (c *Client) TaskCommand(t Task) (*exec.Cmd, error) {
 		}
 	case "build", "init", "trust":
 		args = []string{t.Kind}
+	case "login":
+		// Values go from the terminal to the CLI's hidden prompt.
+		if err := checkName("profile", t.Profile); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(Presets, t.Preset) {
+			return nil, fmt.Errorf("unknown preset %q", t.Preset)
+		}
+		args = []string{"login", t.Profile}
+		if t.Preset != "" {
+			args = append(args, "--preset", t.Preset)
+		}
+		return c.command(os.TempDir(), args...), nil
 	default:
 		return nil, errors.New("unknown task")
 	}

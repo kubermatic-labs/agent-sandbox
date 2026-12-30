@@ -26,6 +26,8 @@ function baseTitle(task: Task): string {
       return `Configure ${project}`;
     case 'trust':
       return `Review ${project}`;
+    case 'login':
+      return `Log in ${visible(task.profile ?? '')}`;
   }
 }
 

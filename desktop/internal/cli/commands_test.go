@@ -82,6 +82,45 @@ func TestLogs(t *testing.T) {
 	}
 }
 
+func TestProfiles(t *testing.T) {
+	ctx := context.Background()
+	p, err := fakeCLI(t, `[ "$*" = "profiles --json" ] && cat `+golden(t, "profiles")).Profiles(ctx)
+	if err != nil || len(p) != 1 || p[0].Name != "claude" || !slices.Equal(p[0].Variables, []string{"A_KEY", "B_TOKEN"}) {
+		t.Errorf("%+v, %v", p, err)
+	}
+	if p, err := fakeCLI(t, "cat "+golden(t, "profiles-empty")).Profiles(ctx); err != nil || p == nil || len(p) != 0 {
+		t.Errorf("%+v, %v", p, err)
+	}
+	c := fakeCLI(t, `[ "$*" = "logout team" ] || { echo "called $*" >&2; exit 1; }`)
+	if err := c.Logout(ctx, "team"); err != nil {
+		t.Error(err)
+	}
+	if err := c.Logout(ctx, "--help"); err == nil {
+		t.Error("option accepted as name")
+	}
+}
+
+func TestLoginCommand(t *testing.T) {
+	c := fakeCLI(t, "")
+	for want, task := range map[string]Task{
+		"login team":                 {Kind: "login", Profile: "team"},
+		"login work --preset claude": {Kind: "login", Profile: "work", Preset: "claude"},
+	} {
+		cmd, err := c.TaskCommand(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(cmd.Args[1:], " "); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	for _, task := range []Task{{Kind: "login"}, {Kind: "login", Profile: "--yes"}, {Kind: "login", Profile: "team", Preset: "--yes"}} {
+		if _, err := c.TaskCommand(task); err == nil {
+			t.Errorf("%+v: accepted", task)
+		}
+	}
+}
+
 func TestOldCLIWithoutProjectRoot(t *testing.T) {
 	root := t.TempDir()
 	s, err := fakeCLI(t, `echo '{"version":1,"sandboxes":[],"findings":[]}'`).ProjectStatus(context.Background(), root)

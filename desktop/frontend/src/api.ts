@@ -57,14 +57,23 @@ export interface Info {
   problem: string;
 }
 
+export interface Profile {
+  name: string;
+  /** Names only; the CLI never reports values. */
+  variables: string[];
+  invalid: boolean;
+}
+
 /** An interactive command, run in a terminal tab. */
 export interface Task {
-  kind: 'session' | 'build' | 'init' | 'trust';
+  kind: 'session' | 'build' | 'init' | 'trust' | 'login';
+  /** The project; '' for a login. */
   root: string;
   name?: string;
   git?: string;
   profile?: string;
   agent?: string;
+  preset?: string;
 }
 
 const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
@@ -81,6 +90,8 @@ export const worktrees = (root: string) => call<Worktree[]>('Worktrees', LOCAL, 
 export const removeWorktree = (root: string, name: string, force: boolean, branch: boolean) =>
   call<void>('RemoveWorktree', LOCAL, root, name, force, branch);
 export const trustState = (root: string) => call<'trusted' | 'untrusted' | 'absent'>('TrustState', LOCAL, root);
+export const profiles = () => call<Profile[]>('Profiles', LOCAL);
+export const logout = (name: string) => call<void>('Logout', LOCAL, name);
 export const openTask = (task: Task, cols: number, rows: number) => call<string>('OpenTask', LOCAL, task, cols, rows);
 export const writeTerminal = (id: string, data: string) => call<void>('WriteTerminal', id, data);
 export const resizeTerminal = (id: string, cols: number, rows: number) => call<void>('ResizeTerminal', id, cols, rows);

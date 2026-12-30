@@ -23,6 +23,9 @@ const JSONVersion = 1
 // queryTimeout bounds commands that only read state (desktop spec 7).
 const queryTimeout = 15 * time.Second
 
+// keychainTimeout leaves the user time to unlock the keychain.
+const keychainTimeout = 2 * time.Minute
+
 // ErrUnsupported means the CLI is too old or too new for this app.
 var ErrUnsupported = errors.New("this agent-sandbox version does not work with the app")
 
@@ -173,7 +176,11 @@ func (c *Client) check(root, name string) error {
 
 // queryAt runs a command that only reads state in dir and decodes its JSON.
 func (c *Client) queryAt(ctx context.Context, dir string, out any, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	return c.queryFor(ctx, queryTimeout, dir, out, args...)
+}
+
+func (c *Client) queryFor(ctx context.Context, timeout time.Duration, dir string, out any, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	b, err := c.run(ctx, dir, args...)
 	if err != nil {
