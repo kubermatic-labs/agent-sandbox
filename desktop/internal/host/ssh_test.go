@@ -331,7 +331,7 @@ func TestHostKeys(t *testing.T) {
 	ctx := context.Background()
 	_, server, r := served(t, "bash")
 	server.Know(t, true)
-	if _, err := r.Connect(ctx); KindOf(err) != HostKey || !strings.Contains(err.Error(), "IDENTIFICATION HAS CHANGED") {
+	if _, err := r.Connect(ctx); KindOf(err) != HostKey || !strings.Contains(err.Error(), "IDENTIFICATION HAS CHANGED") || strings.Contains(err.Error(), "\r") {
 		t.Error(err)
 	}
 	// Not even the login in a terminal accepts another key.

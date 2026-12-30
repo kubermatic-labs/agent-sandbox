@@ -120,7 +120,7 @@ test('connects in the background, and in a terminal if ssh has to ask', async ()
   await waitFor(() => expect(terminals).toHaveLength(2));
   remote = { ...overview(), sandboxes: [], projects: [], findings: [] };
   act(() => terminals[1]!.onEnded({ code: 0 }));
-  expect(await (await region('Host box')).findByText('Connected')).toBeVisible();
+  expect(await screen.findByText('Connected')).toBeVisible();
   expect(screen.queryByRole('button', { name: 'Connect to box' })).toBeNull(); // its tab is gone
 });
 

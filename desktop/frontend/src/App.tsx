@@ -177,7 +177,7 @@ function Main({ info, initialHosts, onSave }: { info: Info; initialHosts: Host[]
   const ended = async (tab: Tab, result: Result) => {
     const { host, task } = tab;
     if (task.kind === 'connect') {
-      if ('code' in result && result.code === 0) leave(tab, HOME);
+      if ('code' in result && result.code === 0) leave(tab, { page: 'hosts' });
       else update(tab.key, { result });
       retry(host.id);
       return;

@@ -88,7 +88,8 @@ func run(ctx context.Context, cmd *exec.Cmd, group bool) (result, error) {
 	if group && ctx.Err() != nil && cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // what ignored SIGTERM, if anything
 	}
-	r := result{stdout: stdout.b.Bytes(), stderr: strings.TrimSpace(stderr.b.String())}
+	r := result{stdout: stdout.b.Bytes()}
+	r.stderr = strings.ReplaceAll(strings.TrimSpace(stderr.b.String()), "\r\n", "\n") // ssh ends its lines this way
 	if ctx.Err() != nil && err != nil {
 		return r, ctx.Err()
 	}

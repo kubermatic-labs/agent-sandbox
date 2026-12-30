@@ -48,7 +48,7 @@ export function SessionTable({ host, disabled, sessions, actions }: Props) {
   const { busy, error, run } = useAction();
   if (!sessions.length && !error) return null;
   return (
-    <Section title="Sessions" description={`They go on${on(host)} without this app.`}>
+    <Section title="Sessions" description="They go on without this app.">
       <CommandError title="That did not work" error={error} />
       <Table aria-label={`Sessions${on(host)}`}>
         <TableHeader>
