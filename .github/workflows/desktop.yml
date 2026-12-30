@@ -37,6 +37,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev
       - run: make desktop-build
+      - name: Check the minimum macOS version
+        if: runner.os == 'macOS'
+        run: |
+          vtool -show-build desktop/dist/agent-sandbox-desktop | tee /dev/stderr | grep -qE 'minos 13\.0$'
       - run: make desktop-test
       - run: make desktop-lint
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0

@@ -559,6 +559,8 @@ fix:
 
 - The app needs cgo and native toolchains, so it cannot use the existing CLI release job, which runs on Linux with cgo
   off. It gets its own workflow with Linux and macOS runners.
+- The macOS app is built for macOS 13 or newer, the minimum of the Go version we use. Local sandboxes need macOS 26,
+  because Apple `container` does; an older Mac can only use remote hosts (5.7).
 - The CLI inside the packages is the same file as in the CLI archives of that release. Those archives stay available for
   users who do not want the app.
 - Checksums, SBOMs and Sigstore signatures as for the CLI. The SBOM of the macOS package covers the bundled `container`,
