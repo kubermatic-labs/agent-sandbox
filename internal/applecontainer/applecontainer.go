@@ -760,8 +760,12 @@ func notFoundTail(s string) bool {
 }
 
 // Logs implements engine.Engine.
-func (c Client) Logs(ctx context.Context, nameOrID string, w io.Writer) error {
-	code, err := c.R.Stream(ctx, engine.Stdio{Out: w, Err: w}, "logs", nameOrID)
+func (c Client) Logs(ctx context.Context, nameOrID string, tail int, w io.Writer) error {
+	args := []string{"logs"}
+	if tail > 0 {
+		args = append(args, "-n", strconv.Itoa(tail))
+	}
+	code, err := c.R.Stream(ctx, engine.Stdio{Out: w, Err: w}, append(args, nameOrID)...)
 	if err != nil {
 		return err
 	}

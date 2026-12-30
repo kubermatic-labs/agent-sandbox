@@ -206,7 +206,8 @@ type Engine interface {
 	ProbeReady(ctx context.Context, container string) (int, error)
 	Stop(ctx context.Context, nameOrID string, timeout int) error
 	Remove(ctx context.Context, nameOrID string) error
-	Logs(ctx context.Context, nameOrID string, w io.Writer) error
+	// Logs copies a container's log to w: the last tail lines, or all with 0.
+	Logs(ctx context.Context, nameOrID string, tail int, w io.Writer) error
 	MountDestinations(ctx context.Context, nameOrID string) ([]string, error)
 	// SessionCount counts a sandbox's session processes, excluding PID 1
 	// and the allowlist proxy. podman uses top; Apple container execs

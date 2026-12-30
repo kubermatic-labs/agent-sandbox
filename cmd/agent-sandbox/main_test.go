@@ -73,6 +73,10 @@ func (r *recorder) cmds() commands {
 			r.calls = append(r.calls, "version"+optional(" json", asJSON))
 			return r.err
 		},
+		logs: func(_ context.Context, o app.LogsOptions, _ io.Writer) error {
+			r.calls = append(r.calls, fmt.Sprintf("logs name=%s tail=%d", o.Name, o.Tail))
+			return r.err
+		},
 		scaffold: func(_ context.Context, o app.InitOptions, _ io.Writer) error {
 			r.calls = append(r.calls, fmt.Sprintf("init base=%s caches=%q detect=%v", o.Base, o.Caches, o.DetectCaches))
 			return r.err
@@ -244,6 +248,9 @@ func TestManagementCommands(t *testing.T) {
 		{[]string{"version", "--json"}, "version json", 0},
 		{[]string{"prune", "state", "--dry-run", "--json"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=true yes=false json", 0},
 		{[]string{"prune", "state", "-y", "--expect-plan", "abc"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=false yes=true expect=abc", 0},
+		{[]string{"logs"}, "logs name=default tail=0", 0},
+		{[]string{"logs", "-n", "dev", "--tail", "5"}, "logs name=dev tail=5", 0},
+		{[]string{"logs", "--tail", "0"}, "", 1},
 	} {
 		r := &recorder{}
 		var stderr bytes.Buffer
@@ -405,6 +412,7 @@ func TestSignalContextRouting(t *testing.T) {
 		{"logout", "claude"},
 		{"profiles"},
 		{"version"},
+		{"logs", "-n", "dev"},
 		{"--profile", "x", "profiles"},
 	}
 	for _, args := range defaultSignals {

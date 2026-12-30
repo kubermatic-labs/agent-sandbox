@@ -96,6 +96,7 @@ agent-sandbox init [--base IMAGE] [--caches LIST]     # scaffold .agent-sandbox/
 agent-sandbox trust [--json]                          # show diff of .agent-sandbox/ vs last approved snapshot, approve; --json only reports
 agent-sandbox build [--no-cache] [--pull]             # force image build; --pull refreshes base + agent versions
 agent-sandbox status [--all] [--json]                 # sandboxes for this project (or all, plus volumes): name, container ID, state, uptime, sessions, stale, git mode, project
+agent-sandbox logs [-n NAME] [--tail N]               # container log: network rules, proxy denials, why _init stopped
 agent-sandbox stop [-n NAME | --all]                  # stop now instead of waiting for idle; --all = every sandbox of this project
 agent-sandbox worktree list [--json]                  # name, branch, ahead of HEAD, dirty, running, path
 agent-sandbox worktree rm NAME [--force] [--delete-branch]
@@ -134,6 +135,8 @@ agent-sandbox version [--json]                        # release tag or pseudo-ve
   `go.mod`/`go.work` → `go`, `package.json` → `npm`, `requirements.txt`/`pyproject.toml`/`setup.py`/`setup.cfg`/
   `Pipfile` → `pip`; `--caches=` writes none. Detection is a plain `stat`, no git. With neither key set, `caches`
   stays commented. These are the only keys init uncomments.
+- `logs` prints the sandbox's container log and drops control characters except newline and tab: the agent chooses the
+  host names in the proxy's denials, which must not carry escape sequences to the user's terminal.
 - `stop --all` visits every sandbox of the project even if stopping or cleaning up one fails, prints `stopped NAME`
   for each success, and returns the joined errors (stopping early on context cancellation).
 - `worktree rm` with `--force` also stops a running sandbox and discards uncommitted changes. If the worktree

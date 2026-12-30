@@ -30,6 +30,7 @@ type commands struct {
 	build        func(context.Context, image.BuildOptions) error
 	trust        func(ctx context.Context, asJSON bool, out io.Writer) error
 	status       func(ctx context.Context, o app.StatusOptions, out io.Writer) error
+	logs         func(ctx context.Context, o app.LogsOptions, out io.Writer) error
 	stop         func(ctx context.Context, name string, all bool, out io.Writer) error
 	worktreeList func(ctx context.Context, asJSON bool, out io.Writer) error
 	worktreeRm   func(ctx context.Context, name string, force, deleteBranch bool, out io.Writer) error
@@ -48,6 +49,7 @@ func main() {
 		build:        app.Build,
 		trust:        app.Trust,
 		status:       app.Status,
+		logs:         app.Logs,
 		stop:         app.Stop,
 		worktreeList: app.WorktreeList,
 		worktreeRm:   app.WorktreeRm,
@@ -165,9 +167,8 @@ func usesSignalContext(args []string) bool {
 	subcommands := map[string]bool{
 		"init": true, "trust": true, "build": true, "status": true,
 		"stop": true, "worktree": true, "prune": true,
-		"login": true, "logout": true, "profiles": true,
-		"version": true,
-		"_init":   true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true,
+		"login": true, "logout": true, "profiles": true, "logs": true, "version": true,
+		"_init": true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -252,7 +253,7 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 	root.Flags().BoolVar(&replace, "replace", false, "stop a running sandbox whose config, git mode, image or binary differs (ending its sessions) and start a new one")
 	root.AddCommand(
 		newScaffoldCmd(cmds), newTrustCmd(cmds), newBuildCmd(cmds.build),
-		newStatusCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
+		newStatusCmd(cmds), newLogsCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
 		newLoginCmd(cmds), newLogoutCmd(cmds), newProfilesCmd(cmds), newVersionCmd(cmds),
 		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newReadyCmd(code), newSessionCmd(code, cmds),
 	)
@@ -292,6 +293,24 @@ func newStatusCmd(cmds commands) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&o.All, "all", false, "all projects, plus their volumes; works in any directory")
 	jsonFlag(cmd, &o.JSON, "print JSON, including recorded post-session findings")
+	return cmd
+}
+
+func newLogsCmd(cmds commands) *cobra.Command {
+	o := app.LogsOptions{}
+	cmd := &cobra.Command{
+		Use:   "logs [-n NAME] [--tail N]",
+		Short: "Print a sandbox's log: network rules, denied connections, why it stopped",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("tail") && o.Tail < 1 {
+				return errors.New("--tail must be at least 1")
+			}
+			return cmds.logs(cmd.Context(), o, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVarP(&o.Name, "name", "n", "default", "sandbox name")
+	cmd.Flags().IntVar(&o.Tail, "tail", 0, "only the last N lines (default: all)")
 	return cmd
 }
 
