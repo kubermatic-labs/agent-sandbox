@@ -108,7 +108,7 @@ Status tones are the same everywhere: running is `success`, starting is `pending
 
 - **Colours and components:** the app uses the kit's semantic tokens and defines no colours of its own.
   Light, dark and system themes come from the kit's `ThemeProvider`, and the choice is kept in the app's settings.
-  `@kubermatic/eslint-config` can check the colours, but is not set up yet.
+  `make desktop-lint` checks the colours with the rule from `@kubermatic/eslint-config`.
 - **Missing parts:** the kit has no terminal, diff view, log view or folder picker. The app builds these from the kit's
   tokens. Parts that other products could use are proposed to the kit instead of being copied into the app.
 - **Terminal:** xterm.js takes its background, text, cursor and selection from the kit's tokens. The 16 ANSI colours are
@@ -280,8 +280,9 @@ commands need the folder.
   seconds otherwise, and right after an action.
 - Refreshes never overlap. Each has a 15-second timeout. A failure keeps the last data and marks it as outdated with
   its age.
-- Session counts cost one engine call per running sandbox. Phase 2 measures this with ten sandboxes on both platforms,
-  and the interval changes if a refresh takes more than one second.
+- Session counts cost one engine call per running sandbox. With ten running sandboxes on Linux a refresh took 1.7 seconds
+  (median of 20, podman 5.7). The pause after a refresh is therefore at least three times as long as the refresh took.
+  Apple `container` is still to be measured.
 - Worktree, profile, trust and prune data is loaded when its screen opens.
 
 ### 5.4 Local sessions
@@ -461,8 +462,10 @@ keystrokes but never stores or logs them. A native form is not planned.
 | Host unreachable or login expired | Host shown as disconnected with `ssh`'s message; sessions kept in tmux go on running |
 | JSON cannot be decoded | Error naming the command and both versions; never a partial view |
 
-Stop, prune, build and worktree removal have no app timeout. They show progress and can be cancelled where the CLI
-supports it.
+Stop, prune, build and worktree removal have no app timeout. They show progress and can be cancelled. Cancelling stop,
+prune or worktree removal starts no further step, but the engine or git command under way is finished, so nothing is cut
+off halfway. The CLI runs engine commands in process groups of their own, so on a timeout it gets SIGTERM first and ends
+them itself.
 
 ## 8. Testing
 

@@ -4,6 +4,8 @@ import { getStatus, message, type Overview } from './api';
 
 const FOCUSED = 3_000;
 const BACKGROUND = 30_000;
+/** With many sandboxes a refresh takes seconds, so the pause grows with it. */
+const PAUSE = 3;
 
 /** Refreshes never overlap, and a failed one keeps the last data (desktop spec 5.3). */
 export function useStatus(enabled: boolean) {
@@ -52,8 +54,10 @@ export function useStatus(enabled: boolean) {
     const loop = async () => {
       const mine = ++latest;
       clearTimeout(timer);
+      const begin = Date.now();
       await refresh();
-      if (mine === latest) timer = setTimeout(() => void loop(), document.hasFocus() ? FOCUSED : BACKGROUND);
+      const pause = Math.max(document.hasFocus() ? FOCUSED : BACKGROUND, PAUSE * (Date.now() - begin));
+      if (mine === latest) timer = setTimeout(() => void loop(), pause);
     };
     const now = () => void loop();
     void loop();
