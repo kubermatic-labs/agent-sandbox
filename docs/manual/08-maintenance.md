@@ -25,7 +25,7 @@ To update agents and the distro: `agent-sandbox build --pull`, then restart the 
 agent-sandbox status            # this project's sandboxes
 agent-sandbox status --all      # all projects, plus home/cache state; works in any directory
 agent-sandbox worktree list
-podman logs asb-<project-id>-<name>        # Linux; macOS: container logs ...
+agent-sandbox logs -n NAME --tail 100
 ```
 
 `_init` logs the applied nftables ruleset to the container logs. Allowlist proxy denials also appear there.

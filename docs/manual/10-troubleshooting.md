@@ -17,7 +17,7 @@ agent-sandbox fails closed: when a protection cannot be set up it refuses to sta
 | Worktree mode refused on a reftable repo | Reftable cannot confine the agent to `asb/*`; use `ro` mode. |
 | Worktree dir / registration mismatch | `git worktree prune`; nothing was deleted. |
 | `mounts` entry refused | The error names the rule. Mount a narrower path, or read-only, or move a file into its own folder. |
-| A tool cannot reach the internet in `allowlist` | It ignores the proxy, or the domain is not listed. Check `container logs`/`podman logs` for 403s; add to `allow_domains`. |
+| A tool cannot reach the internet in `allowlist` | It ignores the proxy, or the domain is not listed. Check `agent-sandbox logs -n NAME` for denials; add to `allow_domains`. |
 | Cannot reach a LAN service | Intended in `restricted`. Add its address to `allow_cidrs`. |
 | Post-session warning about a path | The agent created a protected-looking path or nested `.git`. Inspect or delete it, then clear the findings file. |
 | Refuses to start with `--strict` | Unresolved findings. Review and delete the paths and `~/.local/share/agent-sandbox/state/<id>/findings`. |
@@ -29,5 +29,5 @@ agent-sandbox fails closed: when a protection cannot be set up it refuses to sta
 | `prune` refuses non-interactively | Add `--yes` or `--dry-run`. |
 | `prune volumes` keeps things | A container of the project still exists; use `prune containers volumes --force`. |
 
-For anything else, inspect the container logs (`podman logs asb-<project-id>-<name>` or `container logs ...`). `_init`
+For anything else, inspect the sandbox log with `agent-sandbox logs -n NAME`. `_init`
 logs the applied firewall rules and, on macOS, its exit code as the last line.
