@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
 
 const timeout = 15 * time.Second
@@ -30,7 +31,7 @@ const (
 
 // Check is the result of one check.
 type Check struct {
-	ID     string `json:"id"` // runtime, service, sandboxes or image
+	ID     string `json:"id"` // runtime, service, sandboxes or image; see also Remote
 	State  string `json:"state"`
 	Detail string `json:"detail"`
 	// Fix is a command for the user to run, "" if there is none.
@@ -55,9 +56,6 @@ func (k Checker) Run(ctx context.Context, c CLI) []Check {
 	runtime := k.runtime(ctx)
 	checks := []Check{runtime}
 	ok := runtime.State == OK
-	skipped := func(id string) Check {
-		return Check{ID: id, State: Unknown, Detail: "Not checked, because an earlier check failed."}
-	}
 	if k.GOOS == "darwin" {
 		service := skipped("service")
 		if ok {
@@ -69,11 +67,19 @@ func (k Checker) Run(ctx context.Context, c CLI) []Check {
 	if !ok || c == nil {
 		return append(checks, skipped("sandboxes"), skipped("image"))
 	}
+	return append(checks, sandboxes(ctx, c)...)
+}
+
+func skipped(id string) Check {
+	return Check{ID: id, State: Unknown, Detail: "Not checked, because an earlier check failed."}
+}
+
+func sandboxes(ctx context.Context, c CLI) []Check {
 	// The CLI runs its own checks before it lists anything.
 	if _, err := c.Status(ctx); err != nil {
-		return append(checks, Check{ID: "sandboxes", State: Failed, Detail: err.Error()}, skipped("image"))
+		return []Check{{ID: "sandboxes", State: Failed, Detail: err.Error()}, skipped("image")}
 	}
-	return append(checks, Check{ID: "sandboxes", State: OK, Detail: "agent-sandbox can list its sandboxes."}, image(ctx, c))
+	return []Check{{ID: "sandboxes", State: OK, Detail: "agent-sandbox can list its sandboxes."}, image(ctx, c)}
 }
 
 func (k Checker) runtime(ctx context.Context) Check {
@@ -200,7 +206,7 @@ func (k Checker) output(ctx context.Context, name string, args ...string) ([]byt
 }
 
 func (k Checker) find(name string) (string, error) {
-	for _, dir := range filepath.SplitList(cli.Lookup(k.Env, "PATH")) {
+	for _, dir := range filepath.SplitList(host.Lookup(k.Env, "PATH")) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}

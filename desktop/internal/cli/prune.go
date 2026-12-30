@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"time"
 )
@@ -59,10 +58,9 @@ func (c *Client) pruneArgs(o PruneOptions) (dir string, args []string, err error
 	if len(args) == 1 {
 		return "", nil, errors.New("choose what to clean up")
 	}
-	dir = os.TempDir()
 	switch o.Scope {
 	case "project":
-		if err := c.checkRoot(o.Root); err != nil {
+		if err := c.Host.CheckDir(o.Root); err != nil {
 			return "", nil, err
 		}
 		dir = o.Root
@@ -92,6 +90,7 @@ func (c *Client) PlanPrune(ctx context.Context, o PruneOptions) (PrunePlan, erro
 	if err := c.queryFor(ctx, planTimeout, dir, &p, append(args, "--dry-run", "--json")...); err != nil {
 		return PrunePlan{}, err
 	}
+	p.Remove, p.Keep, p.UnknownProjects = list(p.Remove), list(p.Keep), list(p.UnknownProjects)
 	return p, nil
 }
 
@@ -105,5 +104,5 @@ func (c *Client) Prune(ctx context.Context, o PruneOptions, planID string) error
 	if err != nil {
 		return err
 	}
-	return c.change(ctx, dir, append(args, "--yes", "--expect-plan", planID)...)
+	return c.Host.Change(ctx, dir, append(args, "--yes", "--expect-plan", planID)...)
 }

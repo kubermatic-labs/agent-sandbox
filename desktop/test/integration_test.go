@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
+	"k8c.io/agent-sandbox/desktop/internal/host"
 	"k8c.io/agent-sandbox/desktop/internal/terminal"
 )
 
@@ -64,18 +65,19 @@ func TestSession(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	c, err := cli.Find(append(os.Environ(),
+	local, err := host.Find(append(os.Environ(),
 		"PATH="+bin+":"+os.Getenv("PATH"),
 		"AGENT_SANDBOX_CONFIG_DIR="+t.TempDir(), "AGENT_SANDBOX_DATA_DIR="+t.TempDir()), "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	c := cli.Client{Host: local}
 	if v, err := c.CheckVersion(ctx); err != nil || v == "" {
 		t.Fatalf("%q, %v", v, err)
 	}
 	t.Cleanup(func() {
-		cmd := exec.Command(c.Path, "prune", "all", "--force", "--yes")
-		cmd.Dir, cmd.Env = root, c.Env
+		cmd := exec.Command(local.Path, "prune", "all", "--force", "--yes")
+		cmd.Dir, cmd.Env = root, local.Env
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%v\n%s", err, out)
 		}
@@ -83,11 +85,11 @@ func TestSession(t *testing.T) {
 
 	s := &screen{exit: make(chan int, 1)}
 	s.m = terminal.NewManager(s)
-	cmd, err := c.TaskCommand(cli.Task{Kind: "session", Root: root, Name: "app"})
+	dir, args, err := c.TaskArgs(cli.Task{Kind: "session", Root: root, Name: "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.m.Start(cmd, 90, 30)
+	id, err := s.m.Start(local.Command(dir, args...), terminal.Options{Cols: 90, Rows: 30})
 	if err != nil {
 		t.Fatal(err)
 	}

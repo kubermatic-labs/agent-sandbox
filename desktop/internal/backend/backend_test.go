@@ -46,6 +46,8 @@ func (u *fakeUI) seen(name string) bool {
 func (u *fakeUI) PickFolder(string) (string, error) { return u.folder, nil }
 func (u *fakeUI) OpenURL(url string) error          { u.url = url; return nil }
 func (u *fakeUI) SetTray(show bool, running []TraySandbox) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
 	u.tray = fmt.Sprint(show, running)
 }
 func (u *fakeUI) Quit() { u.quits++ }
@@ -254,7 +256,7 @@ func TestQuit(t *testing.T) {
 	if ui.quits != 1 || !MayQuit(a) {
 		t.Error("does not quit after the user agreed")
 	}
-	if err := a.ServiceShutdown(); err != nil || a.terms.Open() > 1 {
+	if err := a.ServiceShutdown(); err != nil || a.terms.Busy() > 1 {
 		t.Errorf("shutdown: %v", err)
 	}
 }

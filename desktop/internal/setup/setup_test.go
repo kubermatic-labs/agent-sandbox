@@ -9,12 +9,16 @@ import (
 	"testing"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
 
 type fakeCLI struct {
 	err  error
 	plan cli.PrunePlan
+	old  error
 }
+
+func (f fakeCLI) CheckVersion(context.Context) (string, error) { return "v1", f.old }
 
 func (f fakeCLI) Status(context.Context) (cli.Status, error) { return cli.Status{}, f.err }
 func (f fakeCLI) PlanPrune(context.Context, cli.PruneOptions) (cli.PrunePlan, error) {
@@ -117,5 +121,32 @@ func TestAtLeast(t *testing.T) {
 	}
 	if atLeast("1.8", "1.8.1") || !atLeast("1.8.1", "1.8.0") {
 		t.Error("patch versions")
+	}
+}
+
+func TestRemote(t *testing.T) {
+	v, yes, no := "3.6", true, false
+	all := host.Capabilities{Tmux: &v, UserServices: true, Lingering: &yes}
+	for name, tt := range map[string]struct {
+		connect error
+		cli     fakeCLI
+		can     host.Capabilities
+		canErr  error
+		want    string
+	}{
+		"all fine":       {nil, fakeCLI{}, all, nil, "connection=ok cli=ok sandboxes=ok image=optional tmux=ok lingering=ok"},
+		"not connected":  {errors.New("refused"), fakeCLI{}, all, nil, "connection=failed cli=unknown sandboxes=unknown image=unknown tmux=unknown lingering=unknown"},
+		"old CLI":        {nil, fakeCLI{old: errors.New("too old")}, all, nil, "connection=ok cli=failed sandboxes=unknown image=unknown tmux=unknown lingering=unknown"},
+		"no podman":      {nil, fakeCLI{err: errors.New("no podman")}, all, nil, "connection=ok cli=ok sandboxes=failed image=unknown tmux=ok lingering=ok"},
+		"no tmux":        {nil, fakeCLI{}, host.Capabilities{UserServices: true, Lingering: &no}, nil, "connection=ok cli=ok sandboxes=ok image=optional tmux=optional lingering=optional"},
+		"no systemd":     {nil, fakeCLI{}, host.Capabilities{Tmux: &v}, nil, "connection=ok cli=ok sandboxes=ok image=optional tmux=ok lingering=optional"},
+		"lost meanwhile": {nil, fakeCLI{}, all, errors.New("gone"), "connection=ok cli=ok sandboxes=ok image=optional tmux=failed lingering=unknown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Remote(context.Background(), tt.connect, tt.cli, func(context.Context) (host.Capabilities, error) { return tt.can, tt.canErr })
+			if states(got) != tt.want {
+				t.Errorf("%s, want %s\n%+v", states(got), tt.want, got)
+			}
+		})
 	}
 }

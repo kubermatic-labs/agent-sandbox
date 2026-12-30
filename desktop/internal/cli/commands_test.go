@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
 
 // calls runs f against a CLI that records its folder and arguments, and
@@ -106,16 +108,16 @@ func TestLoginCommand(t *testing.T) {
 		"login team":                 {Kind: "login", Profile: "team"},
 		"login work --preset claude": {Kind: "login", Profile: "work", Preset: "claude"},
 	} {
-		cmd, err := c.TaskCommand(task)
+		_, args, err := c.TaskArgs(task)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Join(cmd.Args[1:], " "); got != want {
+		if got := strings.Join(args, " "); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}
 	for _, task := range []Task{{Kind: "login"}, {Kind: "login", Profile: "--yes"}, {Kind: "login", Profile: "team", Preset: "--yes"}} {
-		if _, err := c.TaskCommand(task); err == nil {
+		if _, _, err := c.TaskArgs(task); err == nil {
 			t.Errorf("%+v: accepted", task)
 		}
 	}
@@ -144,7 +146,7 @@ func TestQueriesRefuseWhatTheyDoNotKnow(t *testing.T) {
 	}
 }
 
-func TestTaskCommand(t *testing.T) {
+func TestTaskArgs(t *testing.T) {
 	c := fakeCLI(t, "")
 	root := t.TempDir()
 	for want, task := range map[string]Task{
@@ -155,15 +157,12 @@ func TestTaskCommand(t *testing.T) {
 		"trust": {Kind: "trust"},
 	} {
 		task.Root = root
-		cmd, err := c.TaskCommand(task)
+		dir, args, err := c.TaskArgs(task)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Join(cmd.Args[1:], " "); got != want || cmd.Path != c.Path || cmd.Dir != root {
-			t.Errorf("%q in %s, want %q", got, cmd.Dir, want)
-		}
-		if !slices.Contains(cmd.Env, "PWD="+root) {
-			t.Error("PWD is not the project")
+		if got := strings.Join(args, " "); got != want || dir != root {
+			t.Errorf("%q in %s, want %q", got, dir, want)
 		}
 	}
 }
@@ -177,8 +176,9 @@ func TestRefusedArguments(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bin := filepath.Dir(c.Host.(*host.Local).Path)
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(filepath.Dir(c.Path), link); err != nil {
+	if err := os.Symlink(bin, link); err != nil {
 		t.Fatal(err)
 	}
 	for name, task := range map[string]Task{
@@ -192,10 +192,10 @@ func TestRefusedArguments(t *testing.T) {
 		"relative root":            {Kind: "build", Root: "."},
 		"missing root":             {Kind: "build", Root: root + "/gone"},
 		"file as root":             {Kind: "trust", Root: file},
-		"CLI in the project":       {Kind: "session", Root: filepath.Dir(c.Path), Name: "dev"},
+		"CLI in the project":       {Kind: "session", Root: bin, Name: "dev"},
 		"CLI in the project, link": {Kind: "init", Root: link},
 	} {
-		if _, err := c.TaskCommand(task); err == nil {
+		if _, _, err := c.TaskArgs(task); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
