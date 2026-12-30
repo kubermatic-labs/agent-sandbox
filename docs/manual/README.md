@@ -21,3 +21,4 @@ reasoning; section numbers quoted in the manual, such as "spec 4.4", refer to it
 9. [macOS notes](09-macos.md): what differs with Apple `container`.
 10. [Troubleshooting](10-troubleshooting.md): common errors and fixes.
 11. [Security model and residual risks](11-security.md): what is and is not protected.
+12. [Comparison with other sandboxes](12-comparison.md): how it differs and when to use another tool.
