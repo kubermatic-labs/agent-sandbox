@@ -14,9 +14,13 @@ permissions:
 
 jobs:
   desktop:
-    name: desktop
-    runs-on: ubuntu-latest
+    name: desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,6 +32,7 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/frontend/package-lock.json
       - name: Install GTK and WebKitGTK
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev
@@ -35,6 +40,7 @@ jobs:
       - run: make desktop-test
       - run: make desktop-lint
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        if: runner.os == 'Linux'
         with:
           version: v2.16
           working-directory: desktop
