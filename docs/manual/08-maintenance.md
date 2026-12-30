@@ -23,7 +23,7 @@ To update agents and the distro: `agent-sandbox build --pull`, then restart the 
 
 ```sh
 agent-sandbox status            # this project's sandboxes
-agent-sandbox status --all      # all projects, plus home/cache state
+agent-sandbox status --all      # all projects, plus home/cache state; works in any directory
 agent-sandbox worktree list
 podman logs asb-<project-id>-<name>        # Linux; macOS: container logs ...
 ```

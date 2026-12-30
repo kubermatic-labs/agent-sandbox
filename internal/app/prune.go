@@ -19,7 +19,6 @@ import (
 	"k8c.io/agent-sandbox/internal/hostfs"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
-	"k8c.io/agent-sandbox/internal/paths"
 	"k8c.io/agent-sandbox/internal/prune"
 	"k8c.io/agent-sandbox/internal/scan"
 	"k8c.io/agent-sandbox/internal/trust"
@@ -46,16 +45,12 @@ func Prune(ctx context.Context, o PruneOptions, out io.Writer) error {
 	if !o.DryRun && !o.Yes && !interactive() {
 		return errors.New("prune asks before removing anything, which needs a terminal; pass --yes, or --dry-run to only list")
 	}
-	var e *env
-	var err error
+	// Other projects' resources: this may run outside any project.
+	find := resolveHost
 	if o.Scope == prune.ScopeProject {
-		e, err = resolve()
-	} else {
-		// Other projects' resources: this may run outside any project.
-		var p paths.Paths
-		p, err = hostPaths(os.Getenv)
-		e = &env{paths: p, pm: newEngine()}
+		find = resolve
 	}
+	e, err := find()
 	if err != nil {
 		return err
 	}

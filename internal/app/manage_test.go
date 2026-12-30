@@ -985,3 +985,22 @@ func TestStopContainerListingErrorStillClearsStaged(t *testing.T) {
 		t.Errorf("staged files survived a listing error: %v", serr)
 	}
 }
+
+// status --all and prune --all-projects need no project: resolve refuses
+// $HOME, resolveHost does not look at the directory.
+func TestResolveHostWorksInHome(t *testing.T) {
+	home := pruneTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Chdir(home)
+	if _, err := resolve(); err == nil {
+		t.Fatal("resolve accepted $HOME as a project")
+	}
+	e, err := resolveHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.proj.ID != "" || e.paths.DataDir == "" {
+		t.Errorf("env = %+v", e)
+	}
+}

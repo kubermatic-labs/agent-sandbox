@@ -272,7 +272,7 @@ func newStatusCmd(cmds commands) *cobra.Command {
 			return cmds.status(cmd.Context(), all, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "all projects, plus their volumes")
+	cmd.Flags().BoolVar(&all, "all", false, "all projects, plus their volumes; works in any directory")
 	return cmd
 }
 

@@ -53,7 +53,12 @@ func shortID(id string) string {
 // Status lists the sandboxes of this project, or of all projects, with
 // their volumes in the latter case (spec 2.3, 3.5).
 func Status(ctx context.Context, all bool, out io.Writer) error {
-	e, err := resolve()
+	// All projects: this may run outside any project.
+	find := resolve
+	if all {
+		find = resolveHost
+	}
+	e, err := find()
 	if err != nil {
 		return err
 	}
