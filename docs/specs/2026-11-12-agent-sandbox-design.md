@@ -743,25 +743,26 @@ searchable for the probe (0755 whatever the umask; a non-directory is refused). 
 freshly started container fails at once, and a reused running sandbox returns the error and is kept. For a freshly
 started container, on timeout or if it exits first, the wrapper prints the engine logs, then stops and removes the
 container.
-The probe runs through the engine's `Output` (not the interactive `Stream`), and the CLI wires SIGINT/SIGTERM of
-the main run command into a cancellable context, so Ctrl-C during startup ends the wait: a cancelled context is
-returned as the error, never read as "not ready yet" or "the container is gone". A second signal during startup
-restores the default disposition and terminates the process. The session's own exec is not cancellable (`Sandbox.Exec`
-passes a context without cancellation to the engine's `Stream`) and the CLI stops treating signals as fatal while it
-runs (`RunOptions.OnSession`): the wrapper keeps receiving SIGINT/SIGTERM, so no number of signals kills it. The
-first one still cancels the run context, which only a startup that follows the session (the idle-race retry)
-observes; that retry calls `RunOptions.OnRetry` and re-arms the startup handling (first signal cancels, second
-terminates). The session handles its own signals (`Stream` forwards SIGTERM/SIGHUP; Ctrl-C reaches it through the
-terminal), and the wrapper is not re-armed after the session: when the session command ran, the post-session scan
-(section 7) runs to the end (bounded by the 15 s engine inspect and state-lock wait), and the wrapper exits after
-it. A session that never started (a cancelled context before its exec, or a failed idle-race restart) leaves
-nothing to scan for. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep
-the default signal disposition: `_init` has its own signal loop, `_proxy` must keep the default SIGTERM disposition
-so it dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready` are short probes. Every
-non-context error while waiting for a freshly started container (probe error, running-check error, exit or timeout)
-removes the container and staged copies using a non-cancelled context. A reused running sandbox is left alone on
-error; on ready timeout it is removed only when `SessionCount` succeeds and returns 0, while active sessions or an
-unreadable session count keep it and return the timeout error.
+The probe runs through the engine's `Output` (not the interactive `Stream`), and the CLI wires SIGINT/SIGTERM/SIGHUP of
+the main run command into a cancellable context, so Ctrl-C during startup ends the wait: a cancelled context is returned
+as the error, never read as "not ready yet" or "the container is gone". A second signal during startup restores the
+default disposition and terminates the process, except a SIGHUP after a SIGHUP: closing one terminal can send several,
+and they must not cut the cleanup short. SIGHUP stays ignored if it was at start (`nohup`). The session's own exec is
+not cancellable (`Sandbox.Exec` passes a context without cancellation to the engine's `Stream`) and the CLI stops
+treating signals as fatal while it runs (`RunOptions.OnSession`): the wrapper keeps receiving SIGINT/SIGTERM/SIGHUP, so
+no number of signals kills it. The first one still cancels the run context, which only a startup that follows the
+session (the idle-race retry) observes; that retry calls `RunOptions.OnRetry` and re-arms the startup handling (first
+signal cancels, second terminates). The session handles its own signals (`Stream` forwards SIGTERM/SIGHUP; Ctrl-C
+reaches it through the terminal), and the wrapper is not re-armed after the session: when the session command ran, the
+post-session scan (section 7) runs to the end (bounded by the 15 s engine inspect and state-lock wait), and the wrapper
+exits after it. A session that never started (a cancelled context before its exec, or a failed idle-race restart) leaves
+nothing to scan for. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep the
+default signal disposition: `_init` has its own signal loop, `_proxy` must keep the default SIGTERM disposition so it
+dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready` are short probes. Every non-context
+error while waiting for a freshly started container (probe error, running-check error, exit or timeout) removes the
+container and staged copies using a non-cancelled context. A reused running sandbox is left alone on error; on ready
+timeout it is removed only when `SessionCount` succeeds and returns 0, while active sessions or an unreadable session
+count keep it and return the timeout error.
 
 ### 4.3 Sessions
 

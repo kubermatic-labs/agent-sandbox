@@ -37,10 +37,11 @@ Policy changes: if the config (network, mounts, `readonly`, resources, `idle_tim
 existence, ...) differs from what the running sandbox enforces, new sessions are refused until `agent-sandbox stop -n
 NAME`, or you pass `--replace`. A newer image or agent-sandbox binary only produces a warning (the sandbox is "stale").
 
-Ctrl-C or SIGTERM during startup cancels it, removes the container and staged files this invocation started, and exits
-1; a second signal terminates even a command that ignores cancellation. Once the session is running, signals belong to
-the session: they do not stop the wrapper, which always runs the post-session scan afterwards. A signal then only aborts
-a restart of the sandbox (when it went idle just as the session began). The scan's waits are bounded.
+Ctrl-C, SIGTERM or closing the terminal (SIGHUP) during startup cancels it, removes the container and staged files this
+invocation started, and exits 1; a second signal, other than a repeated SIGHUP, terminates even a command that ignores
+cancellation. Once the session is running, signals belong to the session: they do not stop the wrapper, which always
+runs the post-session scan afterwards. A signal then only aborts a restart of the sandbox (when it went idle just as the
+session began). The scan's waits are bounded.
 
 ## `init`
 
