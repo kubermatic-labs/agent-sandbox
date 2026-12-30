@@ -123,7 +123,7 @@ func TestStatusShowsFullAppleContainerIDs(t *testing.T) {
 		pm:    applecontainer.Client{R: f, HostOS: "darwin", HostArch: "arm64", HostVersion: "26.7.3"},
 	}
 	var out bytes.Buffer
-	if err := e.status(context.Background(), false, &out); err != nil {
+	if err := e.status(context.Background(), StatusOptions{}, &out); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")

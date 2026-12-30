@@ -3,8 +3,10 @@
 package test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -73,6 +75,56 @@ func TestStatusAllListsVolumes(t *testing.T) {
 	f := row(out, e.id)
 	if len(f) != 4 || f[1] != "asb-"+e.id+"-go-build" || f[3] != "asb-"+e.id+"-home" {
 		t.Errorf("volumes row = %q\n%s", f, out)
+	}
+}
+
+// status --all needs no project, so it works in $HOME, and its JSON describes
+// the same sandbox as the text output.
+func TestStatusJSONOutsideProject(t *testing.T) {
+	e := newProject(t, openNetwork)
+	e.mustRun(e.root, "", "--", "true")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Version   int
+		Sandboxes []struct {
+			Name, ProjectID, ProjectRoot, State string
+			StartedAt                           *time.Time
+			ExitCode, Sessions                  *int
+			Stale                               bool
+		}
+		Volumes []struct {
+			ProjectID string
+			Names     []string
+		}
+	}
+	out := e.mustRun(home, "", "status", "--all", "--json")
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	found := false
+	for _, s := range doc.Sandboxes {
+		if s.ProjectID != e.id {
+			continue // another project's
+		}
+		found = true
+		if s.Name != "default" || s.ProjectRoot != e.root || s.State != "running" || s.Stale || s.ExitCode != nil ||
+			s.Sessions == nil || *s.Sessions != 0 || s.StartedAt == nil || time.Since(*s.StartedAt).Abs() > time.Hour {
+			t.Errorf("sandbox = %+v\n%s", s, out)
+		}
+	}
+	if doc.Version != 1 || !found {
+		t.Errorf("version %d, sandbox found %v\n%s", doc.Version, found, out)
+	}
+	if !slices.ContainsFunc(doc.Volumes, func(v struct {
+		ProjectID string
+		Names     []string
+	}) bool {
+		return v.ProjectID == e.id && slices.Contains(v.Names, "asb-"+e.id+"-home")
+	}) {
+		t.Errorf("home volume missing:\n%s", out)
 	}
 }
 

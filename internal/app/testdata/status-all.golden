@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "sandboxes": [
+    {
+      "name": "default",
+      "projectId": "blog-22222222",
+      "projectRoot": "/src/blog",
+      "containerId": "c3c3c3c3c3c3c3c3",
+      "state": "running",
+      "startedAt": null,
+      "exitCode": null,
+      "sessions": null,
+      "stale": true,
+      "gitMode": "ro"
+    },
+    {
+      "name": "default",
+      "projectId": "shop-11111111",
+      "projectRoot": "/src/shop",
+      "containerId": "c1c1c1c1c1c1c1c1",
+      "state": "running",
+      "startedAt": "2026-12-30T09:13:20Z",
+      "exitCode": null,
+      "sessions": 1,
+      "stale": true,
+      "gitMode": "ro"
+    },
+    {
+      "name": "dev",
+      "projectId": "shop-11111111",
+      "projectRoot": "/src/shop",
+      "containerId": "c2c2c2c2c2c2c2c2",
+      "state": "exited",
+      "startedAt": "2026-12-30T09:13:20Z",
+      "exitCode": 3,
+      "sessions": null,
+      "stale": true,
+      "gitMode": "ro"
+    }
+  ],
+  "volumes": [
+    {
+      "projectId": "shop-11111111",
+      "names": [
+        "asb-shop-11111111-go-build",
+        "asb-shop-11111111-home"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "projectId": "blog-22222222",
+      "path": "/data/blog-22222222/.envrc",
+      "reason": "planted <file>"
+    },
+    {
+      "projectId": "shop-11111111",
+      "path": "/data/shop-11111111/.envrc",
+      "reason": "planted <file>"
+    }
+  ]
+}

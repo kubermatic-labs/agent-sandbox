@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "name": "claude",
+      "variables": [
+        "A_KEY",
+        "B_TOKEN"
+      ],
+      "invalid": false
+    }
+  ]
+}

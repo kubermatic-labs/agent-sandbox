@@ -532,3 +532,25 @@ func TestMakeOrphanedStagedCopies(t *testing.T) {
 		}
 	}
 }
+
+// The plan ID ignores order but covers everything a removal depends on.
+func TestPlanID(t *testing.T) {
+	a, b := Item{Kind: Container, Ref: "c1"}, Item{Kind: Volume, Ref: "v1"}
+	id := Plan{Remove: []Item{a, b}}.ID()
+	if got := (Plan{Remove: []Item{b, a}, Keep: []Item{{Kind: Image, Ref: "i"}}}).ID(); got != id {
+		t.Error("order or kept items changed the ID")
+	}
+	stop := a
+	stop.Stop = true
+	for name, p := range map[string]Plan{
+		"empty":      {},
+		"fewer":      {Remove: []Item{a}},
+		"stop":       {Remove: []Item{stop, b}},
+		"other kind": {Remove: []Item{{Kind: Network, Ref: "c1"}, b}},
+		"other ref":  {Remove: []Item{{Kind: Container, Ref: "c2"}, b}},
+	} {
+		if p.ID() == id {
+			t.Errorf("%s: same ID", name)
+		}
+	}
+}

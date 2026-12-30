@@ -10,8 +10,11 @@ package prune
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8c.io/agent-sandbox/internal/engine"
@@ -118,6 +121,20 @@ type Plan struct {
 	// of them. ScopeOrphaned cannot tell whether they still exist, so it
 	// keeps their resources.
 	Unknown []string
+}
+
+// ID identifies what the plan removes: a hash over the kind, reference and
+// stop flag of every item to remove, whatever their order. A caller that
+// showed a dry run to the user passes it back to confirm exactly that plan.
+func (p Plan) ID() string {
+	keys := make([]string, 0, len(p.Remove))
+	for _, it := range p.Remove {
+		// NUL cannot occur in a kind, name, ID or path.
+		keys = append(keys, string(it.Kind)+"\x00"+it.Ref+"\x00"+strconv.FormatBool(it.Stop)+"\x00")
+	}
+	slices.Sort(keys)
+	sum := sha256.Sum256([]byte(strings.Join(keys, "")))
+	return hex.EncodeToString(sum[:])
 }
 
 // Make plans what to remove.

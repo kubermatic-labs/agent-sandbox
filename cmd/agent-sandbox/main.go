@@ -28,16 +28,17 @@ import (
 type commands struct {
 	run          func(context.Context, app.RunOptions) (int, error)
 	build        func(context.Context, image.BuildOptions) error
-	trust        func(context.Context) error
-	status       func(ctx context.Context, all bool, out io.Writer) error
+	trust        func(ctx context.Context, asJSON bool, out io.Writer) error
+	status       func(ctx context.Context, o app.StatusOptions, out io.Writer) error
 	stop         func(ctx context.Context, name string, all bool, out io.Writer) error
-	worktreeList func(ctx context.Context, out io.Writer) error
+	worktreeList func(ctx context.Context, asJSON bool, out io.Writer) error
 	worktreeRm   func(ctx context.Context, name string, force, deleteBranch bool, out io.Writer) error
 	scaffold     func(ctx context.Context, o app.InitOptions, out io.Writer) error
 	prune        func(ctx context.Context, o app.PruneOptions, out io.Writer) error
 	login        func(ctx context.Context, o app.LoginOptions, out io.Writer) error
 	logout       func(ctx context.Context, name string, out io.Writer) error
-	profiles     func(ctx context.Context, out io.Writer) error
+	profiles     func(ctx context.Context, asJSON bool, out io.Writer) error
+	version      func(asJSON bool, out io.Writer) error
 	session      func(uid, gid int, cmd []string, log io.Writer) int
 }
 
@@ -55,6 +56,7 @@ func main() {
 		login:        app.Login,
 		logout:       app.Logout,
 		profiles:     app.Profiles,
+		version:      app.Version,
 		session:      initd.SessionMain,
 	}))
 }
@@ -164,7 +166,8 @@ func usesSignalContext(args []string) bool {
 		"init": true, "trust": true, "build": true, "status": true,
 		"stop": true, "worktree": true, "prune": true,
 		"login": true, "logout": true, "profiles": true,
-		"_init": true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true,
+		"version": true,
+		"_init":   true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -248,12 +251,17 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 	root.Flags().StringVar(&profile, "profile", "", "credential profile whose variables this session gets (see login), overriding the config's; \"\" for none")
 	root.Flags().BoolVar(&replace, "replace", false, "stop a running sandbox whose config, git mode, image or binary differs (ending its sessions) and start a new one")
 	root.AddCommand(
-		newScaffoldCmd(cmds), newTrustCmd(cmds.trust), newBuildCmd(cmds.build),
+		newScaffoldCmd(cmds), newTrustCmd(cmds), newBuildCmd(cmds.build),
 		newStatusCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
-		newLoginCmd(cmds), newLogoutCmd(cmds), newProfilesCmd(cmds),
+		newLoginCmd(cmds), newLogoutCmd(cmds), newProfilesCmd(cmds), newVersionCmd(cmds),
 		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newReadyCmd(code), newSessionCmd(code, cmds),
 	)
 	return root
+}
+
+// jsonFlag adds --json to cmd (spec 2.3).
+func jsonFlag(cmd *cobra.Command, p *bool, usage string) {
+	cmd.Flags().BoolVar(p, "json", false, usage)
 }
 
 func newScaffoldCmd(cmds commands) *cobra.Command {
@@ -273,16 +281,17 @@ func newScaffoldCmd(cmds commands) *cobra.Command {
 }
 
 func newStatusCmd(cmds commands) *cobra.Command {
-	var all bool
+	var o app.StatusOptions
 	cmd := &cobra.Command{
-		Use:   "status [--all]",
+		Use:   "status [--all] [--json]",
 		Short: "List this project's sandboxes (--all: every project's, plus volumes)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmds.status(cmd.Context(), all, cmd.OutOrStdout())
+			return cmds.status(cmd.Context(), o, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&all, "all", false, "all projects, plus their volumes; works in any directory")
+	cmd.Flags().BoolVar(&o.All, "all", false, "all projects, plus their volumes; works in any directory")
+	jsonFlag(cmd, &o.JSON, "print JSON, including recorded post-session findings")
 	return cmd
 }
 
@@ -312,14 +321,16 @@ func newWorktreeCmd(cmds commands) *cobra.Command {
 			return cmd.Help()
 		},
 	}
+	var asJSON bool
 	list := &cobra.Command{
-		Use:   "list",
+		Use:   "list [--json]",
 		Short: "List worktrees: name, branch, commits ahead of HEAD, dirty, running",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmds.worktreeList(cmd.Context(), cmd.OutOrStdout())
+			return cmds.worktreeList(cmd.Context(), asJSON, cmd.OutOrStdout())
 		},
 	}
+	jsonFlag(list, &asJSON, "print JSON")
 	var force, deleteBranch bool
 	rm := &cobra.Command{
 		Use:   "rm NAME [--force] [--delete-branch]",
@@ -339,7 +350,7 @@ func newPruneCmd(cmds commands) *cobra.Command {
 	var o app.PruneOptions
 	var orphaned, allProjects bool
 	cmd := &cobra.Command{
-		Use:   "prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run] [-y]",
+		Use:   "prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json]] [-y]",
 		Short: "Remove this project's containers, volumes, images or state (--orphaned: of deleted projects; --all-projects: of all)",
 		Long: `Remove what agent-sandbox leaves behind, for this project by default.
 
@@ -390,6 +401,7 @@ removed, nor anything without agent-sandbox's labels, nor worktrees.`,
 	cmd.Flags().BoolVar(&o.Force, "force", false, "also stop and remove running sandboxes, ending their sessions")
 	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "only list what would be removed")
 	cmd.Flags().BoolVarP(&o.Yes, "yes", "y", false, "do not ask before removing")
+	jsonFlag(cmd, &o.JSON, "with --dry-run: print the plan and its planId as JSON")
 	return cmd
 }
 
@@ -534,25 +546,45 @@ func newLogoutCmd(cmds commands) *cobra.Command {
 }
 
 func newProfilesCmd(cmds commands) *cobra.Command {
-	return &cobra.Command{
-		Use:   "profiles",
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "profiles [--json]",
 		Short: "List the credential profiles and their variable names (never values)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmds.profiles(cmd.Context(), cmd.OutOrStdout())
+			return cmds.profiles(cmd.Context(), asJSON, cmd.OutOrStdout())
 		},
 	}
+	jsonFlag(cmd, &asJSON, "print JSON")
+	return cmd
 }
 
-func newTrustCmd(trustFn func(context.Context) error) *cobra.Command {
-	return &cobra.Command{
-		Use:   "trust",
+func newVersionCmd(cmds commands) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "version [--json]",
+		Short: "Print the agent-sandbox version",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return cmds.version(asJSON, cmd.OutOrStdout())
+		},
+	}
+	jsonFlag(cmd, &asJSON, "print JSON")
+	return cmd
+}
+
+func newTrustCmd(cmds commands) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "trust [--json]",
 		Short: "Review .agent-sandbox/ against the last approved version and approve it",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return trustFn(cmd.Context())
+			return cmds.trust(cmd.Context(), asJSON, cmd.OutOrStdout())
 		},
 	}
+	jsonFlag(cmd, &asJSON, "only report the state, diff and summary as JSON; never asks or approves")
+	return cmd
 }
 
 func newBuildCmd(buildFn func(context.Context, image.BuildOptions) error) *cobra.Command {

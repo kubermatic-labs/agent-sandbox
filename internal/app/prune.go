@@ -34,6 +34,7 @@ type PruneOptions struct {
 	Force  bool // also running containers, ending their sessions
 	DryRun bool // only list what would be removed
 	Yes    bool // do not ask before removing
+	JSON   bool // with DryRun: print the plan as JSON
 }
 
 // Prune removes agent-sandbox's containers, volumes, images and data-dir
@@ -41,6 +42,9 @@ type PruneOptions struct {
 func Prune(ctx context.Context, o PruneOptions, out io.Writer) error {
 	if o.Base && !o.Images {
 		return errors.New("--base removes base images; add images (or all)")
+	}
+	if o.JSON && !o.DryRun {
+		return errors.New("--json needs --dry-run")
 	}
 	if !o.DryRun && !o.Yes && !interactive() {
 		return errors.New("prune asks before removing anything, which needs a terminal; pass --yes, or --dry-run to only list")
@@ -77,6 +81,9 @@ func (e *env) prune(ctx context.Context, o PruneOptions, out, log io.Writer, con
 		return err
 	}
 	plan := prune.Make(inv, opts)
+	if o.JSON {
+		return writeJSON(out, newPruneJSON(plan))
+	}
 	if err := printPlan(out, plan, o.DryRun); err != nil {
 		return err
 	}

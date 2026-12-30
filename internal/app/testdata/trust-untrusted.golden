@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "state": "untrusted",
+  "diff": "new file config.toml (mode 0600)\n--- /dev/null\n+++ b/config.toml\n@@ -0,0 +1,1 @@\n+network = \"open\"\n",
+  "summary": "  network = \"open\"\n"
+}
