@@ -13,7 +13,7 @@ agent-sandbox login [PROFILE] [--preset claude|opencode] [-y]
 agent-sandbox logout PROFILE
 agent-sandbox profiles [--json]
 agent-sandbox version [--json]
-agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json]] [-y]
+agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
 ```
 
 The hidden `_init`, `_proxy`, `_session`, `_sessions` and `_ready` subcommands are internal, not user API.
@@ -84,6 +84,10 @@ Manage keychain credential profiles. `login -y` (`--yes`) replaces an existing p
 ## `prune`
 
 Removes what agent-sandbox leaves behind. See [chapter 8](08-maintenance.md#prune). `prune` with no kind prints help.
+
+A script that shows a dry run to a person before removing anything can pass the `planId` from `--dry-run --json` to
+`prune ... --yes --expect-plan ID`, with the same kinds and scope. If anything about the plan changed, including whether
+a running sandbox would be stopped, nothing is removed and the exit code is 1.
 
 ## `version`
 

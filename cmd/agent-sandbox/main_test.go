@@ -54,7 +54,7 @@ func (r *recorder) cmds() commands {
 			return r.err
 		},
 		prune: func(_ context.Context, o app.PruneOptions, _ io.Writer) error {
-			r.calls = append(r.calls, fmt.Sprintf("prune %+v scope=%d base=%v force=%v dry=%v yes=%v", o.Kinds, o.Scope, o.Base, o.Force, o.DryRun, o.Yes)+optional(" json", o.JSON))
+			r.calls = append(r.calls, fmt.Sprintf("prune %+v scope=%d base=%v force=%v dry=%v yes=%v", o.Kinds, o.Scope, o.Base, o.Force, o.DryRun, o.Yes)+optional(" json", o.JSON)+optional(" expect="+o.ExpectPlan, o.ExpectPlan != ""))
 			return r.err
 		},
 		login: func(_ context.Context, o app.LoginOptions, _ io.Writer) error {
@@ -243,6 +243,7 @@ func TestManagementCommands(t *testing.T) {
 		{[]string{"version"}, "version", 0},
 		{[]string{"version", "--json"}, "version json", 0},
 		{[]string{"prune", "state", "--dry-run", "--json"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=true yes=false json", 0},
+		{[]string{"prune", "state", "-y", "--expect-plan", "abc"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=false yes=true expect=abc", 0},
 	} {
 		r := &recorder{}
 		var stderr bytes.Buffer

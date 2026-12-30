@@ -128,6 +128,34 @@ func TestStatusJSONOutsideProject(t *testing.T) {
 	}
 }
 
+// A plan confirmed for one container is not carried out on its replacement.
+func TestPruneExpectPlan(t *testing.T) {
+	e := newProject(t, openNetwork)
+	e.mustRun(e.root, "", "--", "true")
+	planID := func() string {
+		t.Helper()
+		var doc struct{ PlanID string }
+		out := e.mustRun(e.root, "", "prune", "containers", "--force", "--dry-run", "--json")
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || doc.PlanID == "" {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return doc.PlanID
+	}
+	old := planID()
+	e.mustRun(e.root, "", "stop")
+	e.mustRun(e.root, "", "--", "true") // a new container
+	if r := e.run(e.root, "", "prune", "containers", "--force", "--yes", "--expect-plan", old); r.code != 1 || !strings.Contains(r.stderr, "changed since the dry run") {
+		t.Errorf("stale plan: exit %d, %q", r.code, r.stderr)
+	}
+	if row(e.mustRun(e.root, "", "status"), "default") == nil {
+		t.Error("a stale plan removed the sandbox")
+	}
+	e.mustRun(e.root, "", "prune", "containers", "--force", "--yes", "--expect-plan", planID())
+	if got := e.mustRun(e.root, "", "status"); got != "no sandboxes\n" {
+		t.Errorf("status after prune: %q", got)
+	}
+}
+
 func TestInitScaffoldsAndTrusts(t *testing.T) {
 	e := newProject(t, openNetwork)
 	r := e.run(e.root, "", "init")
