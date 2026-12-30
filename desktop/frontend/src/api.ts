@@ -64,6 +64,33 @@ export interface Profile {
   invalid: boolean;
 }
 
+export interface PruneOptions {
+  scope: 'project' | 'orphaned' | 'all';
+  root: string;
+  containers: boolean;
+  volumes: boolean;
+  images: boolean;
+  state: boolean;
+  base: boolean;
+  force: boolean;
+}
+
+export interface PruneItem {
+  kind: string;
+  name: string;
+  projectId: string;
+  projectRoot: string;
+  stop: boolean;
+  reason: string;
+}
+
+export interface PrunePlan {
+  planId: string;
+  remove: PruneItem[];
+  keep: PruneItem[];
+  unknownProjects: string[];
+}
+
 /** An interactive command, run in a terminal tab. */
 export interface Task {
   kind: 'session' | 'build' | 'init' | 'trust' | 'login';
@@ -92,6 +119,8 @@ export const removeWorktree = (root: string, name: string, force: boolean, branc
 export const trustState = (root: string) => call<'trusted' | 'untrusted' | 'absent'>('TrustState', LOCAL, root);
 export const profiles = () => call<Profile[]>('Profiles', LOCAL);
 export const logout = (name: string) => call<void>('Logout', LOCAL, name);
+export const planPrune = (options: PruneOptions) => call<PrunePlan>('PlanPrune', LOCAL, options);
+export const prune = (options: PruneOptions, planId: string) => call<void>('Prune', LOCAL, options, planId);
 export const openTask = (task: Task, cols: number, rows: number) => call<string>('OpenTask', LOCAL, task, cols, rows);
 export const writeTerminal = (id: string, data: string) => call<void>('WriteTerminal', id, data);
 export const resizeTerminal = (id: string, cols: number, rows: number) => call<void>('ResizeTerminal', id, cols, rows);

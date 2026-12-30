@@ -32,9 +32,11 @@ interface Props {
   onSession: (root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => void;
   onLogs: (sandbox: Sandbox) => void;
   onTask: (task: Task) => void;
+  /** With a project, or without one for all whose folder is gone. */
+  onCleanup: (root?: string) => void;
 }
 
-export function ProjectPage({ root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onLogs, onTask }: Props) {
+export function ProjectPage({ root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onLogs, onTask, onCleanup }: Props) {
   const missing = status?.projects.find((p) => p.root === root)?.missing ?? false;
   const trust = useLoad(useCallback(async () => (missing ? undefined : trustState(root)), [root, missing]));
   const trees = useLoad(useCallback(async () => (missing ? [] : worktrees(root)), [root, missing]));
@@ -66,13 +68,18 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
       description={visible(root)}
       status={missing ? <StatusBadge tone="neutral">Folder deleted</StatusBadge> : undefined}
       actions={
-        missing ? undefined : (
+        missing ? (
+          <Button onClick={() => onCleanup()}>Clean up</Button>
+        ) : (
           <div className="flex gap-2">
             <Button variant="outline" onClick={reload}>
               Refresh
             </Button>
             <Button variant="outline" onClick={() => onTask({ kind: 'build', root })}>
               Build images
+            </Button>
+            <Button variant="outline" onClick={() => onCleanup(root)}>
+              Clean up
             </Button>
             <Button onClick={() => onSession(root)}>New session</Button>
           </div>

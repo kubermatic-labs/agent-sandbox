@@ -40,6 +40,8 @@ export const api = {
   trustState: vi.fn<typeof API.trustState>(async () => 'trusted'),
   profiles: vi.fn<typeof API.profiles>(async () => golden('profiles').profiles),
   logout: vi.fn<typeof API.logout>(async () => {}),
+  planPrune: vi.fn<typeof API.planPrune>(async () => golden('prune')),
+  prune: vi.fn<typeof API.prune>(async () => {}),
   closeTask: vi.fn<typeof API.closeTask>(async () => {}),
   quit: vi.fn<typeof API.quit>(async () => {}),
   onQuit: vi.fn<typeof API.onQuit>(() => () => {}),

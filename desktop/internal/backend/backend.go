@@ -316,6 +316,24 @@ func (a *App) Logout(ctx context.Context, host, name string) error {
 	return c.Logout(ctx, name)
 }
 
+// PlanPrune lists what Prune would remove.
+func (a *App) PlanPrune(ctx context.Context, host string, o cli.PruneOptions) (cli.PrunePlan, error) {
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return cli.PrunePlan{}, err
+	}
+	return c.PlanPrune(ctx, o)
+}
+
+// Prune removes exactly what the plan with this ID listed, or nothing.
+func (a *App) Prune(ctx context.Context, host string, o cli.PruneOptions, planID string) error {
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return err
+	}
+	return c.Prune(ctx, o, planID)
+}
+
 // OpenTask starts a session or another interactive command in a new terminal
 // and returns the terminal's ID.
 func (a *App) OpenTask(ctx context.Context, host string, t cli.Task, cols, rows uint16) (string, error) {

@@ -5,6 +5,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { connect, forgetProject, message, onQuit, pickProject, profiles, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
+import { CleanupPage } from './CleanupPage';
 import { CommandError, FindingsAlert, useAction, useLoad } from './common';
 import { LogsPage } from './LogsPage';
 import { NewSession, type SessionDraft } from './NewSession';
@@ -17,7 +18,7 @@ import { folderName, visible } from './text';
 import { useStatus } from './useStatus';
 import { useTasks, type Result, type Tab } from './useTasks';
 
-type View = { page: 'sandboxes' } | { page: 'profiles' } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
+type View = { page: 'sandboxes' } | { page: 'profiles' } | { page: 'cleanup'; root?: string } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
 
 const HOME: View = { page: 'sandboxes' };
 const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projectId, f.path, f.reason]);
@@ -124,6 +125,11 @@ function Main({ info }: { info: Info }) {
                     Credentials
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={view.page === 'cleanup'} onClick={() => setView({ page: 'cleanup' })}>
+                    Cleanup
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroup>
             {tabs.length > 0 && (
@@ -219,12 +225,14 @@ function Main({ info }: { info: Info }) {
             onSession={newSession}
             onLogs={openLogs}
             onTask={openTask}
+            onCleanup={(root) => setView({ page: 'cleanup', root })}
           />
         )}
         {view.page === 'logs' && <LogsPage root={view.root} name={view.name} onBack={() => setView(view.back)} />}
         {view.page === 'profiles' && (
           <ProfilesPage profiles={credentials.data} error={credentials.error} reload={credentials.reload} onTask={openTask} />
         )}
+        {view.page === 'cleanup' && <CleanupPage key={view.root} root={view.root} projects={status?.projects ?? []} refresh={refresh} />}
         <div className={view.page === 'tab' ? 'min-h-0 flex-1' : undefined}>
           {tabs.map((t) => (
             <TaskTab

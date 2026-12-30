@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 import { expectAccessible } from './a11y';
-import type { Task } from './api';
+import type { PrunePlan, PruneOptions, Task } from './api';
 import { App } from './App';
 import { api, HOSTILE, HOSTILE_SHOWN, overview } from './fake';
 import type { Result } from './useTasks';
@@ -249,6 +249,57 @@ test('lists credentials without values, logs in in a terminal and logs out', asy
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Log out' }));
   expect(api.logout).toHaveBeenCalledWith('team');
   expect(await screen.findByText('the keychain is locked')).toBeInTheDocument();
+});
+
+test('removes only what it listed, after the project name is typed', async () => {
+  const plan = await api.planPrune({} as PruneOptions);
+  plan.remove.forEach((i) => (i.projectRoot = '/src/shop'));
+  api.planPrune.mockResolvedValueOnce(plan);
+  await start();
+  await user.click((await region('shop')).getByRole('button', { name: 'Details' }));
+  await click('Clean up');
+  await user.click(await screen.findByRole('checkbox', { name: /Images/ }));
+  await expectAccessible();
+  await click('Show what would be removed');
+  const options = { scope: 'project', root: '/src/shop', containers: true, volumes: true, images: false, state: true, base: false, force: false };
+  expect(api.planPrune).toHaveBeenLastCalledWith(options);
+  expect(await screen.findByText('Agent history')).toBeVisible();
+  expect(screen.getByText(/worktrees are never pruned/)).toBeVisible();
+  await expectAccessible();
+
+  await click('Remove');
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(dialog.getByText(/settings, sessions and history of 1 project/)).toBeInTheDocument();
+  expect(dialog.getByRole('button', { name: 'Remove' })).toBeDisabled();
+  await user.type(dialog.getByRole('textbox'), 'shop');
+  // Something else became removable meanwhile: the CLI refuses, and the new list is shown.
+  api.prune.mockRejectedValueOnce('nothing removed: what would be removed has changed');
+  api.planPrune.mockResolvedValueOnce({ planId: 'NEW', remove: [{ ...plan.remove[0]!, name: 'other', stop: true }], keep: [], unknownProjects: ['old-1'] });
+  await user.click(dialog.getByRole('button', { name: 'Remove' }));
+  expect(api.prune).toHaveBeenCalledWith(options, 'PLAN-ID');
+  expect(await screen.findByText(/has changed/)).toBeInTheDocument();
+  expect(await screen.findByText('other')).toBeInTheDocument();
+  expect(screen.getByText(/old-1 was never recorded/)).toBeInTheDocument();
+
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  await click('Remove');
+  expect(await screen.findByText(/1 running sandbox is stopped/)).toBeInTheDocument();
+  api.planPrune.mockResolvedValueOnce({ planId: 'NONE', remove: [], keep: [], unknownProjects: [] });
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+  expect(api.prune).toHaveBeenLastCalledWith(options, 'NEW');
+  expect(await screen.findByText('Removed 1 item.')).toBeInTheDocument();
+});
+
+test('a list for other options is dropped', async () => {
+  await start();
+  await click('Cleanup');
+  let finish = (_: PrunePlan) => {};
+  api.planPrune.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  await click('Show what would be removed');
+  await user.click(await screen.findByRole('checkbox', { name: /Volumes/ }));
+  await act(async () => finish(await api.planPrune({} as PruneOptions)));
+  expect(screen.queryByText('Agent history')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 });
 
 test('quitting ends the sessions first, and can be forced', async () => {
