@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "worktrees": [
+    {
+      "name": "broken",
+      "branch": "asb/broken",
+      "ahead": null,
+      "dirty": null,
+      "running": null,
+      "path": "/data/worktrees/broken"
+    },
+    {
+      "name": "dev",
+      "branch": "asb/dev",
+      "ahead": 1,
+      "dirty": true,
+      "running": true,
+      "path": "/data/worktrees/dev"
+    }
+  ]
+}

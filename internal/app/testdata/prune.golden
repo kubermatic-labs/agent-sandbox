@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "planId": "PLAN-ID",
+  "remove": [
+    {
+      "kind": "container",
+      "name": "asb-p-c54da431-default",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "stop": false
+    },
+    {
+      "kind": "volume",
+      "name": "asb-p-c54da431-home",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "stop": false
+    },
+    {
+      "kind": "image",
+      "name": "localhost/asb-p-c54da431:abc",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "stop": false
+    },
+    {
+      "kind": "trust",
+      "name": "/data/trust/p-c54da431",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "stop": false
+    },
+    {
+      "kind": "findings",
+      "name": "/data/state/p-c54da431",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "stop": false
+    }
+  ],
+  "keep": [
+    {
+      "kind": "worktrees",
+      "name": "/data/worktrees/p-c54da431",
+      "projectId": "p-c54da431",
+      "projectRoot": "/src/p",
+      "reason": "worktrees are never pruned: they may hold uncommitted work"
+    }
+  ],
+  "unknownProjects": []
+}

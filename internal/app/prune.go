@@ -34,6 +34,10 @@ type PruneOptions struct {
 	Force  bool // also running containers, ending their sessions
 	DryRun bool // only list what would be removed
 	Yes    bool // do not ask before removing
+	JSON   bool // with DryRun: print the plan as JSON
+	// ExpectPlan, with Yes, is the ID (prune.Plan.ID) of the plan the user
+	// approved: nothing is removed if the plan differs. "" means any.
+	ExpectPlan string
 }
 
 // Prune removes agent-sandbox's containers, volumes, images and data-dir
@@ -41,6 +45,12 @@ type PruneOptions struct {
 func Prune(ctx context.Context, o PruneOptions, out io.Writer) error {
 	if o.Base && !o.Images {
 		return errors.New("--base removes base images; add images (or all)")
+	}
+	if o.JSON && !o.DryRun {
+		return errors.New("--json needs --dry-run")
+	}
+	if o.ExpectPlan != "" && (!o.Yes || o.DryRun) {
+		return errors.New("--expect-plan needs --yes, without --dry-run")
 	}
 	if !o.DryRun && !o.Yes && !interactive() {
 		return errors.New("prune asks before removing anything, which needs a terminal; pass --yes, or --dry-run to only list")
@@ -69,7 +79,8 @@ func Prune(ctx context.Context, o PruneOptions, out io.Writer) error {
 // prune lists and plans without the prune lock, so a pending confirmation
 // does not hold up sandbox starts. After confirmation it takes the lock,
 // plans again and removes what was both listed and is still removable:
-// a sandbox started in the meantime keeps what it uses.
+// a sandbox started in the meantime keeps what it uses. With ExpectPlan it
+// removes nothing unless both plans are the expected one.
 func (e *env) prune(ctx context.Context, o PruneOptions, out, log io.Writer, confirm func(n int) (bool, error)) error {
 	opts := prune.Options{Kinds: o.Kinds, Scope: o.Scope, ProjectID: e.proj.ID, Base: o.Base, Force: o.Force, Exists: rootExists}
 	inv, err := e.pruneInventory(ctx)
@@ -77,6 +88,12 @@ func (e *env) prune(ctx context.Context, o PruneOptions, out, log io.Writer, con
 		return err
 	}
 	plan := prune.Make(inv, opts)
+	if o.JSON {
+		return writeJSON(out, newPruneJSON(plan))
+	}
+	if err := checkPlan(plan, o.ExpectPlan); err != nil {
+		return err
+	}
 	if err := printPlan(out, plan, o.DryRun); err != nil {
 		return err
 	}
@@ -105,8 +122,12 @@ func (e *env) prune(ctx context.Context, o PruneOptions, out, log io.Writer, con
 	if inv, err = e.pruneInventory(ctx); err != nil {
 		return err
 	}
+	replan := prune.Make(inv, opts)
+	if err := checkPlan(replan, o.ExpectPlan); err != nil {
+		return err
+	}
 	now := map[string]prune.Item{}
-	for _, it := range prune.Make(inv, opts).Remove {
+	for _, it := range replan.Remove {
 		now[itemKey(it)] = it
 	}
 	failed := 0
@@ -144,6 +165,14 @@ func (e *env) prune(ctx context.Context, o PruneOptions, out, log io.Writer, con
 		return fmt.Errorf("%d of %d could not be removed", failed, len(plan.Remove))
 	}
 	return nil
+}
+
+// checkPlan refuses a plan other than the expected one; "" expects any.
+func checkPlan(p prune.Plan, want string) error {
+	if want == "" || p.ID() == want {
+		return nil
+	}
+	return errors.New("nothing removed: what would be removed has changed since the dry run; list it again")
 }
 
 // pruneInventory lists everything prune may remove.

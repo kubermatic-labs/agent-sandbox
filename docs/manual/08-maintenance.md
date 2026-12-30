@@ -53,7 +53,8 @@ every project and works outside any project.
 Behavior:
 
 - It lists the plan and asks `[y/N]`; without a terminal it needs `--yes` (or `--dry-run`). Home volumes are flagged as
-  holding agent state and history.
+  holding agent state and history. Scripts can use `--dry-run --json` and `--yes --expect-plan ID`, see
+  [chapter 3](03-commands.md#prune).
 - It only touches objects carrying agent-sandbox's labels, one by one. Unlabelled objects, even if named like yours,
   are left alone, as are unknown directories in the macOS volume store. No global engine prune is ever used.
 - Nothing a container uses is removed; the runtime's refusal is reported and the rest continue (non-zero exit).

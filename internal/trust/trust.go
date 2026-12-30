@@ -76,6 +76,17 @@ type Check struct {
 // Evaluate stages a copy of <root>/.agent-sandbox and compares its hash with
 // the approved one. Call Discard when done.
 func Evaluate(root string, store Store) (*Check, error) {
+	return evaluateIn(root, store, store.dir)
+}
+
+// Inspect is Evaluate for reporting only: the copy is staged in stagingParent
+// (a private host directory) instead of the store, so the store is not even
+// created. Do not Approve the result.
+func Inspect(root string, store Store, stagingParent string) (*Check, error) {
+	return evaluateIn(root, store, stagingParent)
+}
+
+func evaluateIn(root string, store Store, stagingParent string) (*Check, error) {
 	src := filepath.Join(root, DirName)
 	fi, err := os.Lstat(src)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -87,10 +98,10 @@ func Evaluate(root string, store Store) (*Check, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("%s must be a directory", src)
 	}
-	if err := os.MkdirAll(store.dir, 0o700); err != nil {
+	if err := os.MkdirAll(stagingParent, 0o700); err != nil {
 		return nil, err
 	}
-	staging, err := os.MkdirTemp(store.dir, "staging-")
+	staging, err := os.MkdirTemp(stagingParent, "staging-")
 	if err != nil {
 		return nil, err
 	}

@@ -37,16 +37,16 @@ type recorder struct {
 func (r *recorder) cmds() commands {
 	return commands{
 		run: r.run, build: r.build, trust: r.trust,
-		status: func(_ context.Context, all bool, _ io.Writer) error {
-			r.calls = append(r.calls, fmt.Sprintf("status all=%v", all))
+		status: func(_ context.Context, o app.StatusOptions, _ io.Writer) error {
+			r.calls = append(r.calls, fmt.Sprintf("status all=%v", o.All)+optional(" json", o.JSON))
 			return r.err
 		},
 		stop: func(_ context.Context, name string, all bool, _ io.Writer) error {
 			r.calls = append(r.calls, fmt.Sprintf("stop name=%s all=%v", name, all))
 			return r.err
 		},
-		worktreeList: func(context.Context, io.Writer) error {
-			r.calls = append(r.calls, "worktree list")
+		worktreeList: func(_ context.Context, asJSON bool, _ io.Writer) error {
+			r.calls = append(r.calls, "worktree list"+optional(" json", asJSON))
 			return r.err
 		},
 		worktreeRm: func(_ context.Context, name string, force, del bool, _ io.Writer) error {
@@ -54,7 +54,7 @@ func (r *recorder) cmds() commands {
 			return r.err
 		},
 		prune: func(_ context.Context, o app.PruneOptions, _ io.Writer) error {
-			r.calls = append(r.calls, fmt.Sprintf("prune %+v scope=%d base=%v force=%v dry=%v yes=%v", o.Kinds, o.Scope, o.Base, o.Force, o.DryRun, o.Yes))
+			r.calls = append(r.calls, fmt.Sprintf("prune %+v scope=%d base=%v force=%v dry=%v yes=%v", o.Kinds, o.Scope, o.Base, o.Force, o.DryRun, o.Yes)+optional(" json", o.JSON)+optional(" expect="+o.ExpectPlan, o.ExpectPlan != ""))
 			return r.err
 		},
 		login: func(_ context.Context, o app.LoginOptions, _ io.Writer) error {
@@ -65,8 +65,12 @@ func (r *recorder) cmds() commands {
 			r.calls = append(r.calls, "logout "+name)
 			return r.err
 		},
-		profiles: func(context.Context, io.Writer) error {
-			r.calls = append(r.calls, "profiles")
+		profiles: func(_ context.Context, asJSON bool, _ io.Writer) error {
+			r.calls = append(r.calls, "profiles"+optional(" json", asJSON))
+			return r.err
+		},
+		version: func(asJSON bool, _ io.Writer) error {
+			r.calls = append(r.calls, "version"+optional(" json", asJSON))
 			return r.err
 		},
 		logs: func(_ context.Context, o app.LogsOptions, _ io.Writer) error {
@@ -80,9 +84,21 @@ func (r *recorder) cmds() commands {
 	}
 }
 
-func (r *recorder) trust(context.Context) error {
+func (r *recorder) trust(_ context.Context, asJSON bool, _ io.Writer) error {
+	if asJSON {
+		r.calls = append(r.calls, "trust json")
+		return r.err
+	}
 	r.trusts++
 	return r.err
+}
+
+// optional returns s if on, else "".
+func optional(s string, on bool) string {
+	if on {
+		return s
+	}
+	return ""
 }
 
 func (r *recorder) run(_ context.Context, o app.RunOptions) (int, error) {
@@ -224,6 +240,14 @@ func TestManagementCommands(t *testing.T) {
 		{[]string{"logout"}, "", 1},
 		{[]string{"profiles"}, "profiles", 0},
 		{[]string{"profiles", "x"}, "", 1},
+		{[]string{"profiles", "--json"}, "profiles json", 0},
+		{[]string{"status", "--all", "--json"}, "status all=true json", 0},
+		{[]string{"worktree", "list", "--json"}, "worktree list json", 0},
+		{[]string{"trust", "--json"}, "trust json", 0},
+		{[]string{"version"}, "version", 0},
+		{[]string{"version", "--json"}, "version json", 0},
+		{[]string{"prune", "state", "--dry-run", "--json"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=true yes=false json", 0},
+		{[]string{"prune", "state", "-y", "--expect-plan", "abc"}, "prune {Containers:false Volumes:false Images:false State:true} scope=0 base=false force=false dry=false yes=true expect=abc", 0},
 		{[]string{"logs"}, "logs name=default tail=0", 0},
 		{[]string{"logs", "-n", "dev", "--tail", "5"}, "logs name=dev tail=5", 0},
 		{[]string{"logs", "--tail", "0"}, "", 1},
@@ -387,6 +411,7 @@ func TestSignalContextRouting(t *testing.T) {
 		{"login", "claude"},
 		{"logout", "claude"},
 		{"profiles"},
+		{"version"},
 		{"logs", "-n", "dev"},
 		{"--profile", "x", "profiles"},
 	}
@@ -765,7 +790,7 @@ func TestPromptSubcommandHelper(t *testing.T) {
 		return
 	}
 	c, root := helperPromptCheck(t)
-	cmds := commands{trust: func(_ context.Context) error {
+	cmds := commands{trust: func(context.Context, bool, io.Writer) error {
 		fmt.Fprintln(os.Stdout, "ready")
 		_, err := trust.PromptContext(c, root, "", os.Stdin, os.Stderr)
 		return err

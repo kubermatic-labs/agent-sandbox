@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,12 +51,18 @@ func shortID(id string) string {
 	return id
 }
 
+// StatusOptions are the status command's arguments.
+type StatusOptions struct {
+	All  bool // every project's sandboxes, plus volumes
+	JSON bool
+}
+
 // Status lists the sandboxes of this project, or of all projects, with
 // their volumes in the latter case (spec 2.3, 3.5).
-func Status(ctx context.Context, all bool, out io.Writer) error {
+func Status(ctx context.Context, o StatusOptions, out io.Writer) error {
 	// All projects: this may run outside any project.
 	find := resolve
-	if all {
+	if o.All {
 		find = resolveHost
 	}
 	e, err := find()
@@ -65,12 +72,12 @@ func Status(ctx context.Context, all bool, out io.Writer) error {
 	if err := e.prepare(ctx); err != nil {
 		return err
 	}
-	return e.status(ctx, all, out)
+	return e.status(ctx, o, out)
 }
 
-func (e *env) status(ctx context.Context, all bool, out io.Writer) error {
+func (e *env) status(ctx context.Context, o StatusOptions, out io.Writer) error {
 	filter := labels.Owned()
-	if !all {
+	if !o.All {
 		filter[labels.ProjectID] = e.proj.ID
 	}
 	cs, err := e.pm.ListContainers(ctx, filter)
@@ -86,59 +93,85 @@ func (e *env) status(ctx context.Context, all bool, out io.Writer) error {
 		return strings.Compare(a.Labels[labels.Project]+a.Labels[labels.Name],
 			b.Labels[labels.Project]+b.Labels[labels.Name])
 	})
+	sandboxes := make([]sandboxJSON, 0, len(cs))
+	for _, c := range cs {
+		s := sandboxJSON{
+			Name:        c.Labels[labels.Name],
+			ProjectID:   c.Labels[labels.ProjectID],
+			ProjectRoot: orNull(c.Labels[labels.Project]),
+			ContainerID: c.ID,
+			State:       c.State,
+			StartedAt:   startedAt(c),
+			ExitCode:    exitCode(c),
+			Stale:       e.isStale(ctx, c, binHash),
+			GitMode:     orNull(c.Labels[labels.GitMode]),
+		}
+		if c.State == "running" {
+			if n, err := e.pm.SessionCount(ctx, c.ID); err == nil {
+				s.Sessions = &n
+			}
+		}
+		sandboxes = append(sandboxes, s)
+	}
+	var volumes []volumesJSON
+	if o.All {
+		byProject, err := e.volumeNames(ctx)
+		if err != nil {
+			return err
+		}
+		volumes = make([]volumesJSON, 0, len(byProject))
+		for _, id := range slices.Sorted(maps.Keys(byProject)) {
+			volumes = append(volumes, volumesJSON{ProjectID: id, Names: slices.Sorted(slices.Values(byProject[id]))})
+		}
+	}
+	if o.JSON {
+		findings, err := e.findings(o.All)
+		if err != nil {
+			return err
+		}
+		return writeJSON(out, statusJSON{Version: jsonVersion, Sandboxes: sandboxes, Volumes: volumes, Findings: findings})
+	}
+	return e.printStatus(out, sandboxes, volumes)
+}
 
+func (e *env) printStatus(out io.Writer, sandboxes []sandboxJSON, volumes []volumesJSON) error {
+	text := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	if len(cs) == 0 {
+	if len(sandboxes) == 0 {
 		fmt.Fprintln(out, "no sandboxes")
 	} else {
 		fmt.Fprintln(tw, "NAME\tCONTAINER\tSTATE\tUPTIME\tSESSIONS\tSTALE\tGIT\tPROJECT")
-		for _, c := range cs {
+		for _, s := range sandboxes {
 			uptime, sessions := "-", "-"
-			if c.State == "running" {
-				uptime = formatUptime(time.Since(time.Unix(c.StartedAt, 0)))
-				if n, err := e.pm.SessionCount(ctx, c.ID); err == nil {
-					sessions = fmt.Sprint(n)
-				}
+			if s.State == "running" && s.StartedAt != nil {
+				uptime = formatUptime(time.Since(*s.StartedAt))
 			}
-			stale := "no"
-			if e.isStale(ctx, c, binHash) {
-				stale = "yes"
+			if s.Sessions != nil {
+				sessions = strconv.Itoa(*s.Sessions)
 			}
-			id := c.ID
+			id := s.ContainerID
 			if !e.pm.ContainerIDsAreNames() {
 				id = shortID(id)
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				c.Labels[labels.Name], id, c.State, uptime, sessions, stale,
-				c.Labels[labels.GitMode], c.Labels[labels.Project])
+				s.Name, id, s.State, uptime, sessions, yesNo(s.Stale), text(s.GitMode), text(s.ProjectRoot))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
 		}
 	}
-	if !all {
-		return nil
-	}
-
-	byProject, err := e.volumeNames(ctx)
-	if err != nil {
-		return err
-	}
-	if len(byProject) == 0 {
+	if len(volumes) == 0 {
 		return nil
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(tw, "PROJECT-ID\tVOLUMES")
-	for _, id := range slices.Sorted(func(yield func(string) bool) {
-		for k := range byProject {
-			if !yield(k) {
-				return
-			}
-		}
-	}) {
-		names := byProject[id]
-		slices.Sort(names)
-		fmt.Fprintf(tw, "%s\t%s\n", id, strings.Join(names, " "))
+	for _, v := range volumes {
+		fmt.Fprintf(tw, "%s\t%s\n", v.ProjectID, strings.Join(v.Names, " "))
 	}
 	fmt.Fprintln(tw, "\t(remove with: agent-sandbox prune volumes, in the project; --orphaned for deleted projects)")
 	return tw.Flush()
@@ -347,7 +380,7 @@ func containerNetworkLabels(c engine.Container) map[string]string {
 }
 
 // WorktreeList shows this project's sandbox worktrees (spec 5.3).
-func WorktreeList(ctx context.Context, out io.Writer) error {
+func WorktreeList(ctx context.Context, asJSON bool, out io.Writer) error {
 	e, err := resolve()
 	if err != nil {
 		return err
@@ -359,7 +392,13 @@ func WorktreeList(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var paths []string
+	return e.worktreeList(ctx, dirs, asJSON, out)
+}
+
+// worktreeList lists the worktrees in dirs.
+func (e *env) worktreeList(ctx context.Context, dirs []string, asJSON bool, out io.Writer) error {
+	git := hostgit.Runner{}
+	list := []worktreeJSON{}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -370,39 +409,51 @@ func WorktreeList(ctx context.Context, out io.Writer) error {
 		}
 		for _, ent := range entries {
 			if ent.IsDir() {
-				paths = append(paths, filepath.Join(dir, ent.Name()))
+				list = append(list, e.inspectWorktree(ctx, git, filepath.Join(dir, ent.Name())))
 			}
 		}
 	}
-	if len(paths) == 0 {
+	if asJSON {
+		return writeJSON(out, worktreesJSON{Version: jsonVersion, Worktrees: list})
+	}
+	if len(list) == 0 {
 		fmt.Fprintln(out, "no worktrees")
 		return nil
 	}
-	git := hostgit.Runner{}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "NAME\tBRANCH\tAHEAD\tDIRTY\tRUNNING\tPATH")
-	for _, path := range paths {
-		name := filepath.Base(path)
-		branch := worktree.Branch(name)
-		ahead := "?"
-		if b, err := git.Run(ctx, e.proj.Root, "rev-list", "--count", "HEAD.."+branch); err == nil {
-			ahead = strings.TrimSpace(string(b))
+	for _, w := range list {
+		ahead, dirty := "?", "?"
+		if w.Ahead != nil {
+			ahead = strconv.Itoa(*w.Ahead)
 		}
-		dirty := "?"
-		if d, err := worktreeDirty(ctx, git, path); err == nil {
-			dirty = yesNo(d)
+		if w.Dirty != nil {
+			dirty = yesNo(*w.Dirty)
 		}
-		running := "no"
-		if cs, err := e.pm.ListContainers(ctx, labels.Lookup(e.proj.ID, name)); err == nil {
-			for _, c := range cs {
-				if c.State == "running" {
-					running = "yes"
-				}
-			}
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, branch, ahead, dirty, running, path)
+		running := yesNo(w.Running != nil && *w.Running)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", w.Name, w.Branch, ahead, dirty, running, w.Path)
 	}
 	return tw.Flush()
+}
+
+// inspectWorktree reports on the worktree at path; what cannot be determined
+// stays nil.
+func (e *env) inspectWorktree(ctx context.Context, git hostgit.Runner, path string) worktreeJSON {
+	name := filepath.Base(path)
+	w := worktreeJSON{Name: name, Branch: worktree.Branch(name), Path: path}
+	if b, err := git.Run(ctx, e.proj.Root, "rev-list", "--count", "HEAD.."+w.Branch); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			w.Ahead = &n
+		}
+	}
+	if d, err := worktreeDirty(ctx, git, path); err == nil {
+		w.Dirty = &d
+	}
+	if cs, err := e.pm.ListContainers(ctx, labels.Lookup(e.proj.ID, name)); err == nil {
+		running := slices.ContainsFunc(cs, func(c engine.Container) bool { return c.State == "running" })
+		w.Running = &running
+	}
+	return w
 }
 
 // worktreeDirty runs git status in a worktree the agent controls; the

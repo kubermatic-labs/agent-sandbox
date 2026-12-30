@@ -93,14 +93,15 @@ Apple `container` 1.8+ (section 12).
 ```
 agent-sandbox [-n NAME [--git MODE]] [--strict] [--gc] [--replace] [-- CMD ARGS...]   # main entry: ensure image, ensure running, exec
 agent-sandbox init [--base IMAGE] [--caches LIST]     # scaffold .agent-sandbox/{config.toml,Containerfile}; auto-trust
-agent-sandbox trust                                   # show diff of .agent-sandbox/ vs last approved snapshot, approve
+agent-sandbox trust [--json]                          # show diff of .agent-sandbox/ vs last approved snapshot, approve; --json only reports
 agent-sandbox build [--no-cache] [--pull]             # force image build; --pull refreshes base + agent versions
-agent-sandbox status [--all]                          # sandboxes for this project (or all, plus volumes): name, container ID, state, uptime, sessions, stale, git mode, project
+agent-sandbox status [--all] [--json]                 # sandboxes for this project (or all, plus volumes): name, container ID, state, uptime, sessions, stale, git mode, project
 agent-sandbox logs [-n NAME] [--tail N]               # container log: network rules, proxy denials, why _init stopped
 agent-sandbox stop [-n NAME | --all]                  # stop now instead of waiting for idle; --all = every sandbox of this project
-agent-sandbox worktree list                           # name, branch, ahead of HEAD, dirty, running, path
+agent-sandbox worktree list [--json]                  # name, branch, ahead of HEAD, dirty, running, path
 agent-sandbox worktree rm NAME [--force] [--delete-branch]
-agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run] [-y]
+agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
+agent-sandbox version [--json]                        # release tag or pseudo-version, from the Go build info
 ```
 
 - Without `-- CMD`, run `command` from the config, or `bash -l` if it is unset. Unknown positional arguments are an
@@ -121,6 +122,11 @@ agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all
   lists each project's home/cache state by logical name: named runtime volumes on Linux and host-directory-backed
   volumes under the data dir on macOS (section 3.5). With `--all` no project is resolved, so it works in any
   directory, including `$HOME`.
+- `--json` (`status`, `worktree list`, `profiles`, `trust`, `version`, `prune --dry-run`): stdout holds exactly one JSON
+  object with `"version": 1`; on an error it is empty. Fields may be added within a version; removing one or changing
+  its meaning increments it. Unknown values are `null`, empty lists `[]`, times RFC 3339 in UTC. Secret values never
+  appear. `status --json` also lists the recorded findings (section 7) whose path still exists. The documents are pinned
+  by golden files in `internal/app/testdata`.
 - `init` writes a fully commented `config.toml` and a `Containerfile` with only `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}`
   (plus a commented install example in the base's package manager), then records them as trusted; it refuses if
   `.agent-sandbox/` exists. `--base` (one of the bases in section 3.3) is written to `config.toml` as `base`; without
@@ -250,6 +256,9 @@ Rules:
 - The plan is a pure function of the listing (`internal/prune`), so `--dry-run` shows exactly what would go.
 - `prune` lists the plan and asks `[y/N]`; without a terminal it refuses unless `--yes` (or `--dry-run`) is given.
   Home volumes are marked as holding the agents' state and history.
+- `prune --dry-run --json` includes `planId`, a sha256 over the kind, reference and stop flag of every item to remove.
+  `prune --yes --expect-plan ID` removes nothing unless the plan has this ID, both when first listed and again under the
+  lock, so a caller that showed the dry run removes exactly what was confirmed.
 - Listing and the question happen without a lock. After confirmation, `prune` takes `prune.lock` exclusively
   (printing that it waits, if it must), lists and plans again, and removes only what was listed and is still in the
   plan: a sandbox started meanwhile keeps what it uses. The main flow (steps 1–6), `build`, `trust` and `init` hold
@@ -434,7 +443,8 @@ Build output is streamed to the terminal. A failed build exits non-zero and neve
     update the store.
   - No TTY: exit 1 with `untrusted sandbox config; run 'agent-sandbox trust'`.
 - The prompt needs a terminal on both stdin and stderr.
-- `agent-sandbox trust` runs the same prompt explicitly.
+- `agent-sandbox trust` runs the same prompt explicitly. `trust --json` only reports `trusted`, `untrusted` (with diff
+  and summary) or `absent`, exits 0 for each, and stages its copy in the runtime dir, so it does not touch the store.
 - `agent-sandbox init` writes the files and records them as trusted.
 - If the project has no `.agent-sandbox/`, it is implicitly trusted (only global config applies). A `config.toml`
   that appears after the check is ignored for that run. When the global-only `allow_case_insensitive_fs = true` is set,

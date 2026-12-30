@@ -3,17 +3,18 @@
 ```
 agent-sandbox [-n NAME [--git MODE]] [--profile PROFILE] [--strict] [--gc] [--replace] [-- CMD ARGS...]
 agent-sandbox init [--base IMAGE] [--caches LIST]
-agent-sandbox trust
+agent-sandbox trust [--json]
 agent-sandbox build [--no-cache] [--pull]
-agent-sandbox status [--all]
+agent-sandbox status [--all] [--json]
 agent-sandbox logs [-n NAME] [--tail N]
 agent-sandbox stop [-n NAME | --all]
-agent-sandbox worktree list
+agent-sandbox worktree list [--json]
 agent-sandbox worktree rm NAME [--force] [--delete-branch]
 agent-sandbox login [PROFILE] [--preset claude|opencode] [-y]
 agent-sandbox logout PROFILE
-agent-sandbox profiles
-agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run] [-y]
+agent-sandbox profiles [--json]
+agent-sandbox version [--json]
+agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
 ```
 
 The hidden `_init`, `_proxy`, `_session`, `_sessions` and `_ready` subcommands are internal, not user API.
@@ -54,7 +55,7 @@ without it, presets are detected from `go.mod`/`go.work`, `package.json`, `requi
 ## `trust`
 
 Shows a diff of `.agent-sandbox/` against the last approved snapshot with a summary of security-relevant settings, and
-asks `y/N`. Needs a terminal.
+asks `y/N`. Needs a terminal. With `--json` it only reports the state and never asks or approves.
 
 ## `build`
 
@@ -90,3 +91,30 @@ Manage keychain credential profiles. `login -y` (`--yes`) replaces an existing p
 ## `prune`
 
 Removes what agent-sandbox leaves behind. See [chapter 8](08-maintenance.md#prune). `prune` with no kind prints help.
+
+A script that shows a dry run to a person before removing anything can pass the `planId` from `--dry-run --json` to
+`prune ... --yes --expect-plan ID`, with the same kinds and scope. If anything about the plan changed, including whether
+a running sandbox would be stopped, nothing is removed and the exit code is 1.
+
+## `version`
+
+Prints the release tag, or a pseudo-version for other builds.
+
+## JSON output
+
+`status`, `worktree list`, `profiles`, `trust`, `version` and `prune --dry-run` take `--json`:
+
+- Stdout holds exactly one JSON object with `"version": 1`, the version of the format. On an error stdout is empty, the
+  message is on stderr and the exit code is non-zero.
+- Fields may be added within a version, so ignore unknown ones. Removing a field or changing its meaning increments it.
+- An unknown value is `null`. An empty list is `[]`. Times are RFC 3339 in UTC.
+- Secret values never appear.
+
+| Command | Fields |
+|---|---|
+| `status` | `sandboxes`: `name`, `projectId`, `projectRoot`, `containerId`, `state` (the engine's word), `startedAt`, `exitCode` (`null` unless stopped), `sessions` (`null` unless running), `stale`, `gitMode`. `findings`: recorded post-session findings whose path still exists, with `projectId`, `path`, `reason`. With `--all` also `volumes`: `projectId`, `names` |
+| `worktree list` | `worktrees`: `name`, `branch`, `ahead`, `dirty`, `running`, `path` |
+| `profiles` | `profiles`: `name`, `variables` (names only), `invalid` |
+| `trust` | `state`: `trusted`, `untrusted` or `absent` (no `.agent-sandbox/`). `diff` and `summary`: text, `null` unless untrusted. The exit code is 0 in every state |
+| `version` | `cliVersion` |
+| `prune --dry-run` | `planId`. `remove`: `kind`, `name`, `projectId`, `projectRoot`, `stop` (a running sandbox is stopped first). `keep`: the same without `stop`, plus `reason`. `unknownProjects`: IDs whose directory was never recorded |

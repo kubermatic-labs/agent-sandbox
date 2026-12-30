@@ -115,18 +115,25 @@ func Logout(ctx context.Context, name string, out io.Writer) error {
 
 // Profiles lists the credential profiles and their variable names, never
 // their values.
-func Profiles(ctx context.Context, out io.Writer) error {
+func Profiles(ctx context.Context, asJSON bool, out io.Writer) error {
 	st, err := credstore.Open()
 	if err != nil {
 		return err
 	}
-	return listProfiles(ctx, st, out)
+	return listProfiles(ctx, st, asJSON, out)
 }
 
-func listProfiles(ctx context.Context, st *credstore.Store, out io.Writer) error {
+func listProfiles(ctx context.Context, st *credstore.Store, asJSON bool, out io.Writer) error {
 	entries, err := st.List(ctx)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		doc := profilesJSON{Version: jsonVersion, Profiles: []profileJSON{}}
+		for _, e := range entries {
+			doc.Profiles = append(doc.Profiles, profileJSON{Name: e.Name, Variables: append([]string{}, e.Keys...), Invalid: e.Invalid})
+		}
+		return writeJSON(out, doc)
 	}
 	if len(entries) == 0 {
 		fmt.Fprintf(out, "no profiles; create one with: agent-sandbox login %s\n", credstore.Presets[0].Name)

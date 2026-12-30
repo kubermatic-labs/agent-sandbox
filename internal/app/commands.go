@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -38,8 +39,10 @@ func Build(ctx context.Context, opts image.BuildOptions) error {
 }
 
 // Trust shows the project's .agent-sandbox/ against the last approved
-// snapshot and asks for approval (spec 3.4).
-func Trust(_ context.Context) error {
+// snapshot and asks for approval (spec 3.4). With asJSON it only reports the
+// state on out: it never asks, approves or changes the trust record, and an
+// untrusted config is not an error.
+func Trust(_ context.Context, asJSON bool, out io.Writer) error {
 	e, err := resolve()
 	if err != nil {
 		return err
@@ -49,6 +52,9 @@ func Trust(_ context.Context) error {
 		return err
 	}
 	defer release()
+	if asJSON {
+		return e.trustReport(out)
+	}
 	dir := filepath.Join(e.proj.Root, trust.DirName)
 	c, err := trust.Evaluate(e.proj.Root, e.trustStore())
 	if err != nil {
@@ -78,4 +84,30 @@ func Trust(_ context.Context) error {
 	}
 	fmt.Fprintf(os.Stderr, "agent-sandbox: %s is trusted\n", dir)
 	return nil
+}
+
+func (e *env) trustReport(out io.Writer) error {
+	c, err := trust.Inspect(e.proj.Root, e.trustStore(), e.paths.RuntimeDir)
+	if err != nil {
+		return err
+	}
+	defer c.Discard()
+	doc := trustJSON{Version: jsonVersion}
+	switch c.State {
+	case trust.Implicit:
+		doc.State = "absent"
+	case trust.Trusted:
+		doc.State = "trusted"
+	case trust.Untrusted:
+		doc.State = "untrusted"
+		diff, err := c.Diff()
+		if err != nil {
+			return err
+		}
+		summary := c.Summary() + e.trustPromptContext()
+		doc.Diff, doc.Summary = &diff, &summary
+	default:
+		return fmt.Errorf("unknown trust state %d", c.State)
+	}
+	return writeJSON(out, doc)
 }

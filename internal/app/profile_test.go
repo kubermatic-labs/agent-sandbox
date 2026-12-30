@@ -190,12 +190,12 @@ func TestListProfiles(t *testing.T) {
 	st := memStore()
 	ctx := context.Background()
 	var out bytes.Buffer
-	if err := listProfiles(ctx, st, &out); err != nil || !strings.Contains(out.String(), "no profiles") {
+	if err := listProfiles(ctx, st, false, &out); err != nil || !strings.Contains(out.String(), "no profiles") {
 		t.Errorf("empty: %v, %q", err, out.String())
 	}
 	_ = st.Set(ctx, "claude", map[string]string{"ANTHROPIC_API_KEY": "secret-value"})
 	out.Reset()
-	if err := listProfiles(ctx, st, &out); err != nil {
+	if err := listProfiles(ctx, st, false, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "claude") || !strings.Contains(out.String(), "ANTHROPIC_API_KEY") || strings.Contains(out.String(), "secret-value") {
