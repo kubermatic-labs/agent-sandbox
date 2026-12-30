@@ -1588,7 +1588,7 @@ func TestExecStopsWhenContextCancelledInSessionHook(t *testing.T) {
 // blockingLogsEngine blocks in Logs until its context ends.
 type blockingLogsEngine struct{ engine.Engine }
 
-func (blockingLogsEngine) Logs(ctx context.Context, _ string, _ io.Writer) error {
+func (blockingLogsEngine) Logs(ctx context.Context, _ string, _ int, _ io.Writer) error {
 	<-ctx.Done()
 	return ctx.Err()
 }

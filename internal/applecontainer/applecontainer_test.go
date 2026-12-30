@@ -285,8 +285,11 @@ func TestRunExecStopRemove(t *testing.T) {
 		t.Errorf("removing a missing container: %v", err)
 	}
 	var logs strings.Builder
-	if err := c.Logs(ctx, "c1", &logs); err != nil || logs.String() != "line\n" {
+	if err := c.Logs(ctx, "c1", 0, &logs); err != nil || logs.String() != "line\n" {
 		t.Errorf("Logs = %q, %v", logs.String(), err)
+	}
+	if err := c.Logs(ctx, "c1", 5, &logs); err != nil {
+		t.Errorf("Logs with a tail: %v", err)
 	}
 	f.Handler = func(args []string) applecontainertest.Result {
 		switch args[0] {
@@ -300,7 +303,7 @@ func TestRunExecStopRemove(t *testing.T) {
 	if err := c.Remove(ctx, "c1"); err == nil {
 		t.Error("delete failure ignored")
 	}
-	if err := c.Logs(ctx, "c1", &logs); err == nil {
+	if err := c.Logs(ctx, "c1", 0, &logs); err == nil {
 		t.Error("logs failure ignored")
 	}
 
@@ -311,6 +314,7 @@ func TestRunExecStopRemove(t *testing.T) {
 		{"delete", "--force", "c1"},
 		{"delete", "--force", "gone"},
 		{"logs", "c1"},
+		{"logs", "-n", "5", "c1"},
 		{"delete", "--force", "c1"},
 		{"logs", "c1"},
 	}

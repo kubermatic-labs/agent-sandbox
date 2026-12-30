@@ -69,6 +69,10 @@ func (r *recorder) cmds() commands {
 			r.calls = append(r.calls, "profiles")
 			return r.err
 		},
+		logs: func(_ context.Context, o app.LogsOptions, _ io.Writer) error {
+			r.calls = append(r.calls, fmt.Sprintf("logs name=%s tail=%d", o.Name, o.Tail))
+			return r.err
+		},
 		scaffold: func(_ context.Context, o app.InitOptions, _ io.Writer) error {
 			r.calls = append(r.calls, fmt.Sprintf("init base=%s caches=%q detect=%v", o.Base, o.Caches, o.DetectCaches))
 			return r.err
@@ -220,6 +224,9 @@ func TestManagementCommands(t *testing.T) {
 		{[]string{"logout"}, "", 1},
 		{[]string{"profiles"}, "profiles", 0},
 		{[]string{"profiles", "x"}, "", 1},
+		{[]string{"logs"}, "logs name=default tail=0", 0},
+		{[]string{"logs", "-n", "dev", "--tail", "5"}, "logs name=dev tail=5", 0},
+		{[]string{"logs", "--tail", "0"}, "", 1},
 	} {
 		r := &recorder{}
 		var stderr bytes.Buffer
@@ -380,6 +387,7 @@ func TestSignalContextRouting(t *testing.T) {
 		{"login", "claude"},
 		{"logout", "claude"},
 		{"profiles"},
+		{"logs", "-n", "dev"},
 		{"--profile", "x", "profiles"},
 	}
 	for _, args := range defaultSignals {

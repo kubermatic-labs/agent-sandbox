@@ -166,3 +166,19 @@ func TestWorktreeRmKeepsBranchByDefault(t *testing.T) {
 		t.Errorf("branch lost: %q", s)
 	}
 }
+
+func TestLogs(t *testing.T) {
+	e := newProject(t, "")
+	if r := e.run(e.root, "", "logs"); r.code != 1 || !strings.Contains(r.stderr, "no sandbox default") {
+		t.Errorf("logs without a sandbox: exit %d, %q", r.code, r.stderr)
+	}
+	e.mustRun(e.root, "", "--", "true")
+	all := e.mustRun(e.root, "", "logs")
+	if !strings.Contains(all, "network rules") {
+		t.Errorf("logs lack the network rules:\n%s", all)
+	}
+	tail := e.mustRun(e.root, "", "logs", "--tail", "2")
+	if strings.Count(tail, "\n") != 2 || !strings.HasSuffix(all, tail) {
+		t.Errorf("logs --tail 2 = %q", tail)
+	}
+}

@@ -6,6 +6,7 @@ agent-sandbox init [--base IMAGE] [--caches LIST]
 agent-sandbox trust
 agent-sandbox build [--no-cache] [--pull]
 agent-sandbox status [--all]
+agent-sandbox logs [-n NAME] [--tail N]
 agent-sandbox stop [-n NAME | --all]
 agent-sandbox worktree list
 agent-sandbox worktree rm NAME [--force] [--delete-branch]
@@ -64,6 +65,12 @@ versions (images keep their tag; stale detection compares image IDs). Gated by t
 
 Lists this project's sandboxes: name, container ID, state, uptime, sessions, stale marker, git mode. `--all` covers
 every project, works in any directory, and also lists the home/cache state by logical name.
+
+## `logs`
+
+Prints a sandbox's container log: the applied network rules, the allowlist proxy's denials and why the sandbox stopped.
+A stopped sandbox keeps its log until the next start or `stop`; a failed start prints its log itself. `--tail N` prints
+only the last N lines. Control characters are dropped, since the agent chooses the host names in the denials.
 
 ## `stop`
 

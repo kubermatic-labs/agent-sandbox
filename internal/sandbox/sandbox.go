@@ -291,7 +291,7 @@ reuse:
 			fmt.Fprintf(s.Log, "agent-sandbox: the previous sandbox exited with code %d; its logs:\n", c.ExitCode)
 		}
 		if c.ExitCode != 0 {
-			if err := s.Engine.Logs(ctx, c.ID, s.Log); err != nil {
+			if err := s.Engine.Logs(ctx, c.ID, 0, s.Log); err != nil {
 				fmt.Fprintf(s.Log, "agent-sandbox: reading logs: %v\n", err)
 			}
 		}
@@ -467,7 +467,7 @@ func (s *Sandbox) failStart(ctx context.Context, msg string, cause error) error 
 	// must not keep the wrapper here.
 	logsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cleanupLimit())
 	defer cancel()
-	if err := s.Engine.Logs(logsCtx, s.Container, s.Log); err != nil {
+	if err := s.Engine.Logs(logsCtx, s.Container, 0, s.Log); err != nil {
 		fmt.Fprintf(s.Log, "agent-sandbox: reading logs: %v\n", err)
 	}
 	s.removeForCleanup(ctx, "removing the failed sandbox")

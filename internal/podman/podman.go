@@ -468,9 +468,13 @@ func (c Client) MountDestinations(ctx context.Context, nameOrID string) ([]strin
 	return strings.Fields(string(out)), nil
 }
 
-// Logs copies a container's logs to w.
-func (c Client) Logs(ctx context.Context, nameOrID string, w io.Writer) error {
-	code, err := c.R.Stream(ctx, Stdio{Out: w, Err: w}, "logs", nameOrID)
+// Logs implements engine.Engine.
+func (c Client) Logs(ctx context.Context, nameOrID string, tail int, w io.Writer) error {
+	args := []string{"logs"}
+	if tail > 0 {
+		args = append(args, "--tail", strconv.Itoa(tail))
+	}
+	code, err := c.R.Stream(ctx, Stdio{Out: w, Err: w}, append(args, nameOrID)...)
 	if err != nil {
 		return err
 	}
