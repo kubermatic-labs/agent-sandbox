@@ -37,8 +37,10 @@ Policy changes: if the config (network, mounts, `readonly`, resources, `idle_tim
 existence, ...) differs from what the running sandbox enforces, new sessions are refused until `agent-sandbox stop -n
 NAME`, or you pass `--replace`. A newer image or agent-sandbox binary only produces a warning (the sandbox is "stale").
 
-Ctrl-C during startup cancels it and cleans up what this invocation started. Once the session is running, signals
-belong to the session; the wrapper always runs the post-session scan afterwards.
+Ctrl-C or SIGTERM during startup cancels it, removes the container and staged files this invocation started, and exits
+1; a second signal terminates even a command that ignores cancellation. Once the session is running, signals belong to
+the session: they do not stop the wrapper, which always runs the post-session scan afterwards. A signal then only aborts
+a restart of the sandbox (when it went idle just as the session began). The scan's waits are bounded.
 
 ## `init`
 
@@ -65,7 +67,7 @@ every project and also lists the home/cache state by logical name.
 ## `stop`
 
 `stop` stops the default sandbox (or `-n NAME`) now. `stop --all` stops every sandbox of the project, continuing past
-failures, printing `stopped NAME` for each.
+failures, printing `stopped NAME` for each success and returning all errors at the end.
 
 ## `worktree list` and `worktree rm`
 

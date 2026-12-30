@@ -10,7 +10,8 @@ The project is read-write; `.git` is read-only. The agent edits files; you revie
 git = "worktree"
 ```
 
-or per run: `agent-sandbox -n fix --git worktree -- claude`.
+or per run: `agent-sandbox -n fix --git worktree -- claude`. `--git` needs `-n` and is not saved: later runs of that name
+need it again.
 
 The first time `-n NAME` starts in this mode, agent-sandbox creates (on the host, with hardened git) a worktree on a new
 branch `asb/<name>` from `HEAD`, under `~/.local/share/agent-sandbox/worktrees/<project-id>/<name>`. The sandbox mounts
@@ -56,6 +57,9 @@ Rules:
   would follow it and expose its target.
 - `core.hooksPath` and includes are read by parsing git config in Go (never by running git). A `..` below the root
   stops the start.
+- In worktree mode, a worktree whose git admin files are symlinks stops the start.
+- On macOS, `_init` also locks the parent directories of protected files and checks that every read-only path is in
+  place before any session starts.
 - **Known gap:** paths that do not exist when the sandbox starts are not protected; the agent can create them.
 
 ## Post-session scan

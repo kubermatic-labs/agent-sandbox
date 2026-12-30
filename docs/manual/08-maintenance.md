@@ -41,7 +41,7 @@ agent-sandbox prune images --all-projects --base
 
 | Kind | Removes |
 |---|---|
-| `containers` | stopped sandbox containers (`--force`: also running ones); leftover one-shot helper containers; orphaned staged file copies |
+| `containers` | stopped sandbox containers (`--force`: also running ones); leftover one-shot helper containers and staged file copies without a container, even without `--force` |
 | `volumes` | home and cache state; kept while any container of the project exists |
 | `images` | project images; base images only with `--base` |
 | `state` | trust approval (you are asked again), scan findings, protected-file baselines |
@@ -55,11 +55,12 @@ Behavior:
 - It lists the plan and asks `[y/N]`; without a terminal it needs `--yes` (or `--dry-run`). Home volumes are flagged as
   holding agent state and history.
 - It only touches objects carrying agent-sandbox's labels, one by one. Unlabelled objects, even if named like yours,
-  are left alone. No global engine prune is ever used.
+  are left alone, as are unknown directories in the macOS volume store. No global engine prune is ever used.
 - Nothing a container uses is removed; the runtime's refusal is reported and the rest continue (non-zero exit).
 - Worktrees are never removed, only listed as kept: use `worktree rm`.
 - `--orphaned` judges by whether the root exists; a project on an unmounted drive counts as gone, so check the list.
-  Volumes from old versions that did not record the root are named and kept by `--orphaned`.
+  Volumes from old versions that did not record the root are named and kept by `--orphaned`; `--all-projects` removes
+  them.
 - After confirming, `prune` re-plans under an exclusive lock, so a sandbox started meanwhile keeps what it uses.
 - Removing the trust record makes the project untrusted first, so an interrupted removal fails safe.
 

@@ -10,18 +10,56 @@
 
 ## Install
 
+An `asb` symlink to the binary behaves identically.
+
+### From a release
+
+[Releases](https://github.com/kubermatic-labs/agent-sandbox/releases) publish archives for linux/amd64, linux/arm64 and
+darwin/arm64, with a checksum file and a keyless Sigstore bundle signed by the release workflow (spec 12.9). The macOS
+binary already embeds the Linux guest binary.
+
+```sh
+VERSION=X.Y.Z          # a published release tag, without the leading v
+PLATFORM=linux_amd64   # or linux_arm64, darwin_arm64
+ARCHIVE="agent-sandbox_${VERSION}_${PLATFORM}.tar.gz"
+BASE="https://github.com/kubermatic-labs/agent-sandbox/releases/download/v${VERSION}"
+curl -fsSLO "${BASE}/${ARCHIVE}" -O "${BASE}/checksums.txt" -O "${BASE}/checksums.txt.sigstore.json"
+```
+
+Optional, with cosign installed: verify that the release workflow signed the checksum file before trusting it.
+
+```sh
+cosign verify-blob --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp "^https://github.com/kubermatic-labs/agent-sandbox/.github/workflows/release.yml@refs/tags/v" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+```
+
+Check the archive and install the binary. On Linux, `sha256sum -c -` works in place of `shasum -a 256 -c -`.
+
+```sh
+# check only this archive; shasum -c fails if checksums.txt does not list it
+grep " ${ARCHIVE}\$" checksums.txt | shasum -a 256 -c - &&
+  tar -xzf "${ARCHIVE}" agent-sandbox &&
+  sudo install -m 0755 agent-sandbox /usr/local/bin/  # or another directory on $PATH
+```
+
+The macOS binary is not notarized. `curl` does not quarantine the download, but a browser does, and Gatekeeper then
+refuses to run the binary. Remove the flag with `xattr -d com.apple.quarantine agent-sandbox`.
+
+### From source
+
+On Linux:
+
 ```sh
 CGO_ENABLED=0 go install k8c.io/agent-sandbox/cmd/agent-sandbox@main
 ```
 
 `CGO_ENABLED=0` is required: the binary runs inside the sandbox as its init and must be static. agent-sandbox refuses
-to start a sandbox from a cgo build.
+to start a sandbox from a cgo build, which plain `go install` produces whenever a C compiler is installed.
 
-On macOS use a checkout and `make install` (or `make build`, then copy `dist/agent-sandbox`), or install the
-darwin/arm64 release archive. A plain `go install` has no embedded Linux guest binary and cannot start a sandbox. See
-the [README](../../README.md#install) for release verification with cosign and the Gatekeeper quarantine note.
-
-An `asb` symlink to the binary behaves identically.
+On macOS, clone the repository and run `make install` (or `make build`, then copy `dist/agent-sandbox`). It builds the
+linux/arm64 guest binary and embeds it, so there is one file to install. A plain `go install` has no embedded guest
+binary and cannot start a sandbox.
 
 ## Authenticate the agent
 
