@@ -99,7 +99,7 @@ agent-sandbox status [--all] [--json]                 # sandboxes for this proje
 agent-sandbox stop [-n NAME | --all]                  # stop now instead of waiting for idle; --all = every sandbox of this project
 agent-sandbox worktree list [--json]                  # name, branch, ahead of HEAD, dirty, running, path
 agent-sandbox worktree rm NAME [--force] [--delete-branch]
-agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json]] [-y]
+agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
 agent-sandbox version [--json]                        # release tag or pseudo-version, from the Go build info
 ```
 
@@ -254,6 +254,8 @@ Rules:
 - `prune` lists the plan and asks `[y/N]`; without a terminal it refuses unless `--yes` (or `--dry-run`) is given.
   Home volumes are marked as holding the agents' state and history.
 - `prune --dry-run --json` includes `planId`, a sha256 over the kind, reference and stop flag of every item to remove.
+  `prune --yes --expect-plan ID` removes nothing unless the plan has this ID, both when first listed and again under the
+  lock, so a caller that showed the dry run removes exactly what was confirmed.
 - Listing and the question happen without a lock. After confirmation, `prune` takes `prune.lock` exclusively
   (printing that it waits, if it must), lists and plans again, and removes only what was listed and is still in the
   plan: a sandbox started meanwhile keeps what it uses. The main flow (steps 1–6), `build`, `trust` and `init` hold

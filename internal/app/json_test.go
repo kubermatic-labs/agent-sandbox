@@ -268,10 +268,66 @@ func TestPruneJSON(t *testing.T) {
 	goldenJSON(t, "prune", out.String(), doc.PlanID, "PLAN-ID", w.e.paths.DataDir, "/data")
 }
 
+func TestPruneExpectPlan(t *testing.T) {
+	yes := func(int) (bool, error) { return true, nil }
+	planID := func(t *testing.T, w *pruneWorld, o PruneOptions) string {
+		t.Helper()
+		o.DryRun, o.JSON = true, true
+		var out bytes.Buffer
+		if err := w.e.prune(context.Background(), o, &out, &out, nil); err != nil {
+			t.Fatal(err)
+		}
+		var doc pruneJSON
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.PlanID
+	}
+	force := pruneAll
+	force.Force = true
+	for _, tt := range []struct {
+		name   string
+		opts   PruneOptions
+		states []string // dry run, listing, listing under the lock
+		ok     bool
+	}{
+		{"unchanged", pruneAll, []string{"exited"}, true},
+		{"changed before the listing", pruneAll, []string{"exited", "running"}, false},
+		{"changed under the lock", pruneAll, []string{"exited", "exited", "running"}, false},
+		// Same items, but a session would now end.
+		{"started, with --force", force, []string{"exited", "exited", "running"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPruneWorld(t, tt.states...)
+			o := tt.opts
+			o.Yes, o.ExpectPlan = true, planID(t, w, tt.opts)
+			var out bytes.Buffer
+			err := w.e.prune(context.Background(), o, &out, &out, yes)
+			if tt.ok {
+				if err != nil || len(w.removals()) == 0 {
+					t.Errorf("err %v, removals %q", err, w.removals())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "changed since the dry run") {
+				t.Errorf("err = %v", err)
+			}
+			if r := w.removals(); len(r) != 0 {
+				t.Errorf("removed %q", r)
+			}
+			if _, err := os.Stat(trust.NewStore(w.e.paths.DataDir, w.e.proj.ID).Dir()); err != nil {
+				t.Errorf("trust record removed: %v", err)
+			}
+		})
+	}
+}
+
 func TestPruneFlagCombinations(t *testing.T) {
 	kinds := prune.Kinds{State: true}
 	for _, o := range []PruneOptions{
 		{Kinds: kinds, JSON: true, Yes: true},
+		{Kinds: kinds, ExpectPlan: "x"},
+		{Kinds: kinds, ExpectPlan: "x", Yes: true, DryRun: true},
 	} {
 		if err := Prune(context.Background(), o, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), " needs --") {
 			t.Errorf("%+v: err = %v", o, err)

@@ -350,7 +350,7 @@ func newPruneCmd(cmds commands) *cobra.Command {
 	var o app.PruneOptions
 	var orphaned, allProjects bool
 	cmd := &cobra.Command{
-		Use:   "prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json]] [-y]",
+		Use:   "prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]",
 		Short: "Remove this project's containers, volumes, images or state (--orphaned: of deleted projects; --all-projects: of all)",
 		Long: `Remove what agent-sandbox leaves behind, for this project by default.
 
@@ -402,6 +402,7 @@ removed, nor anything without agent-sandbox's labels, nor worktrees.`,
 	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "only list what would be removed")
 	cmd.Flags().BoolVarP(&o.Yes, "yes", "y", false, "do not ask before removing")
 	jsonFlag(cmd, &o.JSON, "with --dry-run: print the plan and its planId as JSON")
+	cmd.Flags().StringVar(&o.ExpectPlan, "expect-plan", "", "with --yes: remove nothing unless the plan still has this planId (from --dry-run --json)")
 	return cmd
 }
 
