@@ -28,6 +28,8 @@ function baseTitle(task: Task): string {
       return `Review ${project}`;
     case 'login':
       return `Log in ${visible(task.profile ?? '')}`;
+    case 'service':
+      return 'Container service';
   }
 }
 

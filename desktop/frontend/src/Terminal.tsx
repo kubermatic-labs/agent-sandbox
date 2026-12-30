@@ -1,4 +1,5 @@
 import { FitAddon } from '@xterm/addon-fit';
+import { WebglAddon } from '@xterm/addon-webgl';
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm';
 import { ConfirmDialog } from '@kubermatic/ui-kit';
 import { useEffect, useRef, useState } from 'react';
@@ -37,16 +38,19 @@ function xtermTheme(dark: boolean): ITheme {
 interface Props {
   task: Task;
   active: boolean;
+  /** Faster drawing with the graphics card, which fails on some Linux setups (desktop spec 2.2). */
+  webgl: boolean;
   onStarted: (terminalId: string) => void;
   onEnded: (result: { code: number } | { error: string }) => void;
 }
 
 /** One interactive command. Everything it prints is untrusted: it sets no titles, opens no links and reaches no clipboard. */
-export function Terminal({ task, active, onStarted, onEnded }: Props) {
+export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
   const element = useRef<HTMLDivElement>(null);
   const xterm = useRef<{ term: XTerm; fit: FitAddon }>(undefined);
   const callbacks = useRef({ onStarted, onEnded });
   callbacks.current = { onStarted, onEnded };
+  const webglAtStart = useRef(webgl); // a change applies to new terminals
   const [paste, setPaste] = useState<string>();
 
   useEffect(() => {
@@ -59,6 +63,15 @@ export function Terminal({ task, active, onStarted, onEnded }: Props) {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(element.current!);
+    if (webglAtStart.current) {
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => addon.dispose()); // back to the DOM renderer
+        term.loadAddon(addon);
+      } catch {
+        // no WebGL here; the DOM renderer stays
+      }
+    }
     // Several pasted lines run at once unless the program handles pasting
     // itself. Capturing on the parent comes before xterm.js's own listener.
     const container = element.current!;

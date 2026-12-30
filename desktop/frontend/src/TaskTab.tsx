@@ -12,9 +12,10 @@ interface Props {
   onEnd: () => void;
   onRestart: () => void;
   onClose: () => void;
+  webgl: boolean;
 }
 
-export function TaskTab({ tab, active, onStarted, onEnded, onEnd, onRestart, onClose }: Props) {
+export function TaskTab({ tab, active, onStarted, onEnded, onEnd, onRestart, onClose, webgl }: Props) {
   const { result } = tab;
   const session = tab.task.kind === 'session';
   return (
@@ -52,7 +53,7 @@ export function TaskTab({ tab, active, onStarted, onEnded, onEnd, onRestart, onC
         </Alert>
       )}
       <div className="min-h-0 flex-1 rounded border p-2">
-        <Terminal task={tab.task} active={active} onStarted={onStarted} onEnded={onEnded} />
+        <Terminal task={tab.task} active={active} webgl={webgl} onStarted={onStarted} onEnded={onEnded} />
       </div>
     </section>
   );

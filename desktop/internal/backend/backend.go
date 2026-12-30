@@ -9,14 +9,19 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
 	"k8c.io/agent-sandbox/desktop/internal/overview"
+	"k8c.io/agent-sandbox/desktop/internal/setup"
 	"k8c.io/agent-sandbox/desktop/internal/store"
 	"k8c.io/agent-sandbox/desktop/internal/terminal"
 )
+
+// containerReleases is where Apple publishes container.
+const containerReleases = "https://github.com/apple/container/releases"
 
 // localHost names this machine. Every call names its host, so that remote
 // hosts need no new interface (desktop spec 3).
@@ -47,6 +52,7 @@ type ExitData struct {
 
 // Info is what the window needs to know at startup.
 type Info struct {
+	Platform string         `json:"platform"` // linux or darwin
 	Settings store.Settings `json:"settings"`
 	CLI      CLIInfo        `json:"cli"`
 	// Problem says why the CLI cannot be used, "" if it can.
@@ -67,6 +73,8 @@ type UI interface {
 	// PickFolder shows the system's folder dialog and returns "" if the user
 	// chose none.
 	PickFolder(title string) (string, error)
+	// OpenURL opens a page in the user's browser.
+	OpenURL(url string) error
 	// Quit ends the app if MayQuit agrees.
 	Quit()
 }
@@ -78,6 +86,7 @@ type App struct {
 	terms *terminal.Manager
 
 	mu       sync.Mutex
+	env      []string // the user's login shell environment
 	store    *store.Store
 	client   *cli.Client
 	file     fs.FileInfo // the client's file when its version was checked
@@ -111,9 +120,9 @@ func (a *App) connect(ctx context.Context, env []string, home string) (Info, err
 		return Info{}, err
 	}
 	a.mu.Lock()
-	a.store, a.client = st, nil
+	a.env, a.store, a.client = env, st, nil
 	a.mu.Unlock()
-	info := Info{Settings: st.Settings(), CLI: CLIInfo{Others: []string{}}}
+	info := Info{Platform: runtime.GOOS, Settings: st.Settings(), CLI: CLIInfo{Others: []string{}}}
 	c, err := cli.Find(env, info.Settings.CLIPath)
 	if err != nil {
 		info.Problem = err.Error()
@@ -176,6 +185,62 @@ func (a *App) saved() (*store.Store, error) {
 		return nil, errors.New("the settings have not been read yet")
 	}
 	return a.store, nil
+}
+
+// SaveSettings stores the settings. A new CLI path takes effect with the next
+// Connect.
+func (a *App) SaveSettings(s store.Settings) error {
+	st, err := a.saved()
+	if err != nil {
+		return err
+	}
+	if s.CLIPath != "" && s.CLIPath != st.Settings().CLIPath {
+		c, err := cli.Find(nil, s.CLIPath)
+		if err != nil {
+			return err
+		}
+		if err := c.OutsideOf(st.Projects()...); err != nil {
+			return err
+		}
+	}
+	return st.SetSettings(s)
+}
+
+func (a *App) checker() setup.Checker {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return setup.Checker{GOOS: runtime.GOOS, Env: a.env, OSRelease: "/etc/os-release"}
+}
+
+// SetupChecks checks what sessions need. It changes nothing.
+func (a *App) SetupChecks(ctx context.Context, host string) ([]setup.Check, error) {
+	if host != localHost {
+		return nil, fmt.Errorf("unknown host %q", host)
+	}
+	if _, err := a.saved(); err != nil {
+		return nil, err
+	}
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return a.checker().Run(ctx, nil), nil
+	}
+	return a.checker().Run(ctx, c), nil
+}
+
+// OpenContainerReleases opens the download page of Apple container.
+func (a *App) OpenContainerReleases() error { return a.ui.OpenURL(containerReleases) }
+
+// StartService starts Apple's container service in a new terminal and returns
+// the terminal's ID.
+func (a *App) StartService(host string, cols, rows uint16) (string, error) {
+	if host != localHost {
+		return "", fmt.Errorf("unknown host %q", host)
+	}
+	cmd, err := a.checker().StartService()
+	if err != nil {
+		return "", err
+	}
+	return a.terms.Start(cmd, cols, rows)
 }
 
 // Status lists all projects, sandboxes and findings.

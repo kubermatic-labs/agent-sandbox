@@ -87,4 +87,6 @@ func (desktop) PickFolder(title string) (string, error) {
 		CanChooseFiles(false).CanChooseDirectories(true).PromptForSingleSelection()
 }
 
+func (desktop) OpenURL(url string) error { return application.Get().Browser.OpenURL(url) }
+
 func (desktop) Quit() { application.Get().Quit() }

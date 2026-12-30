@@ -1,10 +1,10 @@
 import {
-  Alert, Button, Checkbox, ConfirmDialog, EmptyState, FilterSelect, PageHeader, Section, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  Alert, Button, Checkbox, ConfirmDialog, EmptyState, PageHeader, Section, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@kubermatic/ui-kit';
 import { useRef, useState } from 'react';
 
 import { planPrune, prune, type Project, type PruneItem, type PruneOptions, type PrunePlan } from './api';
-import { CommandError, useAction } from './common';
+import { Choice, CommandError, useAction } from './common';
 import { folderName, visible } from './text';
 
 const KIND: Record<string, string> = {
@@ -74,9 +74,9 @@ export function CleanupPage({ projects, root, refresh }: Props) {
       <PageHeader title="Cleanup" description="Remove what sandboxes leave behind. Your project folders and worktrees are never removed." />
       <Section title="What to clean up">
         <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap gap-4">
-            <FilterSelect
-              label="Of"
+          <div className="flex flex-col gap-4">
+            <Choice
+              label="Projects"
               value={options.scope}
               onValueChange={(scope) => change({ scope: scope as PruneOptions['scope'] })}
               options={[
@@ -86,7 +86,7 @@ export function CleanupPage({ projects, root, refresh }: Props) {
               ]}
             />
             {options.scope === 'project' && (
-              <FilterSelect
+              <Choice
                 label="Project"
                 value={options.root}
                 onValueChange={(r) => change({ root: r })}

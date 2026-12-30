@@ -28,7 +28,14 @@ const settings: API.Settings = { cliPath: '', theme: 'system', renderer: 'dom', 
 /** Stands in for the whole backend. Tests replace single calls with vi.mocked. */
 export const api = {
   message: String,
-  connect: vi.fn<typeof API.connect>(async () => ({ settings, cli: { path: '/usr/bin/agent-sandbox', version: 'v1.2.3', others: [] }, problem: '' })),
+  connect: vi.fn<typeof API.connect>(async () => ({ platform: 'linux', settings, cli: { path: '/usr/bin/agent-sandbox', version: 'v1.2.3', others: [] }, problem: '' })),
+  saveSettings: vi.fn<typeof API.saveSettings>(async () => {}),
+  setupChecks: vi.fn<typeof API.setupChecks>(async () => [
+    { id: 'runtime', state: 'ok', detail: 'podman 5.7.0', fix: '' },
+    { id: 'sandboxes', state: 'ok', detail: 'agent-sandbox can list its sandboxes.', fix: '' },
+    { id: 'image', state: 'optional', detail: 'The first session builds it.', fix: '' },
+  ]),
+  openContainerReleases: vi.fn<typeof API.openContainerReleases>(async () => {}),
   getStatus: vi.fn<typeof API.getStatus>(async () => overview()),
   stopSandbox: vi.fn<typeof API.stopSandbox>(async () => {}),
   logs: vi.fn<typeof API.logs>(async () => ''),

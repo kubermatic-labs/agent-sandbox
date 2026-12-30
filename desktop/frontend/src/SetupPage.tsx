@@ -1,0 +1,58 @@
+import { Button, PageHeader, Section } from '@kubermatic/ui-kit';
+import { useState } from 'react';
+
+import type { Check, Info, Settings, Task } from './api';
+import { Checks } from './Checks';
+import { CLIPath } from './CLIPath';
+import { Terminal } from './Terminal';
+
+const SERVICE: Task = { kind: 'service', root: '' };
+
+interface Props {
+  info: Info;
+  checks: Check[];
+  onCheck: () => Promise<void>;
+  onSave: (settings: Settings) => Promise<void>;
+  onContinue: () => void;
+}
+
+/** Shown at startup when something sessions need is missing. Nothing runs without a click. */
+export function SetupPage({ info, checks, onCheck, onSave, onContinue }: Props) {
+  const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState(0);
+  const check = async () => {
+    setChecking(true);
+    await onCheck();
+    setChecking(false);
+  };
+  return (
+    <main className="mx-auto flex max-w-3xl flex-col gap-4 p-8">
+      <PageHeader title="Set up agent-sandbox" description="Something that sessions need is missing on this computer." />
+      <Section
+        title="Checks"
+        actions={
+          <Button size="sm" variant="outline" disabled={checking} onClick={() => void check()}>
+            {checking ? 'Checking…' : 'Check again'}
+          </Button>
+        }
+      >
+        <Checks info={info} checks={checks} onStartService={() => setStarting((n) => n + 1)} />
+      </Section>
+      {starting > 0 && (
+        <Section title="Starting the container service">
+          <div className="h-64 rounded border p-2">
+            <Terminal key={starting} task={SERVICE} active webgl={false} onStarted={() => {}} onEnded={() => void check()} />
+          </div>
+        </Section>
+      )}
+      <Section title="CLI">
+        <CLIPath settings={info.settings} onSave={onSave} />
+      </Section>
+      {!info.problem && (
+        <Button variant="ghost" className="self-end" onClick={onContinue}>
+          Continue anyway
+        </Button>
+      )}
+    </main>
+  );
+}

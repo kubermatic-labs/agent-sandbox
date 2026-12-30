@@ -1,11 +1,11 @@
 import {
-  Button, ConfirmDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Field, FilterSelect, Input,
+  Button, ConfirmDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Field, Input,
   PageHeader, Skeleton, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@kubermatic/ui-kit';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { logout, type Profile, type Task } from './api';
-import { CommandError, useAction } from './common';
+import { Choice, CommandError, useAction } from './common';
 import { NAME } from './NewSession';
 import { visible } from './text';
 
@@ -94,10 +94,11 @@ export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
 function Login({ onClose, onTask }: { onClose: () => void; onTask: (task: Task) => void }) {
   const [name, setName] = useState('');
   const [preset, setPreset] = useState('');
+  const first = useRef<HTMLInputElement>(null);
   const valid = NAME.test(name);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent initialFocus={first}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -109,7 +110,7 @@ function Login({ onClose, onTask }: { onClose: () => void; onTask: (task: Task) 
             <DialogDescription>You enter the values in a terminal tab, which hides them. They go straight to your keychain.</DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-4 py-4">
-            <FilterSelect
+            <Choice
               label="For"
               value={preset}
               onValueChange={(p) => {
@@ -127,7 +128,7 @@ function Login({ onClose, onTask }: { onClose: () => void; onTask: (task: Task) 
               description="You choose this profile when you open a session."
               error={name && !valid ? 'Use up to 31 lowercase letters, digits and hyphens, starting with a letter or digit.' : undefined}
             >
-              <Input value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} />
+              <Input ref={first} value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} />
             </Field>
           </DialogBody>
           <DialogFooter>

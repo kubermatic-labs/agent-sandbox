@@ -321,3 +321,61 @@ test('says why the app is not ready, and tries again', async () => {
   await click(/retry|try again/i);
   expect(await screen.findByRole('heading', { name: 'Sandboxes' })).toBeVisible();
 });
+
+test('guides through the setup without running anything by itself', async () => {
+  const info = await api.connect();
+  api.connect.mockResolvedValueOnce({ ...info, platform: 'darwin', problem: 'agent-sandbox was not found in your PATH' });
+  api.setupChecks.mockResolvedValueOnce([
+    { id: 'runtime', state: 'failed', detail: 'container is not installed.', fix: 'brew install container' },
+    { id: 'service', state: 'failed', detail: 'The container service is not running.', fix: '' },
+    { id: 'sandboxes', state: 'unknown', detail: 'Not checked', fix: '' },
+  ]);
+  render(<App />);
+  expect(await screen.findByText('agent-sandbox was not found in your PATH')).toBeVisible();
+  expect(screen.getByText('brew install container')).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Continue anyway' })).toBeNull(); // nothing works without the CLI
+  expect(terminals).toHaveLength(0);
+  await expectAccessible();
+  await click(/download page/);
+  expect(api.openContainerReleases).toHaveBeenCalled();
+  await click('Start the service');
+  await waitFor(() => expect(terminals[0]!.task.kind).toBe('service'));
+  act(() => terminals[0]!.onEnded({ code: 0 })); // checks again, and all is well
+  expect(await screen.findByRole('heading', { name: 'Sandboxes' })).toBeVisible();
+});
+
+test('continues without a runtime if the user wants to', async () => {
+  api.setupChecks.mockResolvedValueOnce([{ id: 'runtime', state: 'failed', detail: 'podman 4.9 is too old', fix: '' }]);
+  api.getStatus.mockRejectedValue('podman 4.9 is too old');
+  render(<App />);
+  await click('Continue anyway');
+  expect(await screen.findByText('The sandboxes could not be listed')).toBeVisible();
+  await click('Check the setup');
+  expect(await screen.findByRole('heading', { name: 'Diagnostics' })).toBeVisible();
+});
+
+test('saves settings, and connects again for another CLI', async () => {
+  const info = await api.connect();
+  api.connect.mockResolvedValueOnce({ ...info, settings: { ...info.settings, theme: 'dark' }, cli: { ...info.cli, others: ['/home/j/go/bin/agent-sandbox'] } });
+  await start();
+  await waitFor(() => expect(document.documentElement).toHaveClass('dark'));
+  await click('Settings');
+  expect(await screen.findByText('podman 5.7.0')).toBeVisible();
+  expect(screen.getByText(/go\/bin\/agent-sandbox/)).toBeVisible();
+  await expectAccessible();
+
+  const path = screen.getByRole('textbox', { name: /Path of the/ });
+  await user.type(path, '/opt/agent-sandbox');
+  api.saveSettings.mockRejectedValueOnce('not a program');
+  await click('Use this path');
+  expect(await screen.findByText('not a program')).toBeVisible();
+  const before = api.connect.mock.calls.length;
+  await click('Use this path');
+  expect(api.saveSettings).toHaveBeenLastCalledWith({ ...info.settings, theme: 'dark', cliPath: '/opt/agent-sandbox' });
+  await waitFor(() => expect(api.connect.mock.calls.length).toBe(before + 1));
+
+  await user.click(await screen.findByRole('combobox', { name: /Theme/ }));
+  await user.click(await screen.findByRole('option', { name: 'Light' }));
+  await waitFor(() => expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ theme: 'light' })));
+  await waitFor(() => expect(document.documentElement).not.toHaveClass('dark'));
+});

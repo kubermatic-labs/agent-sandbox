@@ -15,10 +15,11 @@ interface Props {
   onLogs: (sandbox: Sandbox) => void;
   onPick: () => void;
   onForget: (root: string) => void;
+  onSetup: () => void;
 }
 
 /** Every project with its sandboxes, by folder name. */
-export function SandboxList({ status, error, updatedAt, refresh, onProject, onSession, onLogs, onPick, onForget }: Props) {
+export function SandboxList({ status, error, updatedAt, refresh, onProject, onSession, onLogs, onPick, onForget, onSetup }: Props) {
   const unknown = status?.sandboxes.filter((s) => !s.projectRoot) ?? [];
   const homeless = status?.findings.filter((f) => !f.projectRoot) ?? [];
   return (
@@ -26,7 +27,7 @@ export function SandboxList({ status, error, updatedAt, refresh, onProject, onSe
       <PageHeader title="Sandboxes" description="Every project's sandboxes on this computer." actions={<Button onClick={onPick}>Open project</Button>} />
       {error && status && <Outdated error={error} updatedAt={updatedAt} />}
       <FindingsAlert findings={homeless} />
-      {!status && error && <ErrorState title="The sandboxes could not be listed" error={visible(error)} onRetry={() => void refresh()} />}
+      {!status && error && <ErrorState title="The sandboxes could not be listed" error={visible(error)} onRetry={() => void refresh()} action={<Button variant="outline" onClick={onSetup}>Check the setup</Button>} />}
       {!status && !error && <Skeleton className="h-40 w-full" />}
       {status && !status.projects.length && !unknown.length && (
         <EmptyState title="No sandboxes yet" description="Open a project to start one." action={<Button onClick={onPick}>Open project</Button>} />

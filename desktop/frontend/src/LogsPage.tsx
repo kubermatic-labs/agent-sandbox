@@ -22,7 +22,7 @@ export function LogsPage({ root, name, onBack }: { root: string; name: string; o
       <div className="flex flex-col gap-4">
         <CommandError title="The log could not be read" error={error} />
         {data ? (
-          <CodeBlock copyable copyLabel="Copy log" tabIndex={0} aria-label="Log">
+          <CodeBlock copyable copyLabel="Copy log" maxHeight="calc(100vh - 11rem)" tabIndex={0} aria-label="Log">
             {data.trimEnd().split('\n').map(visible).join('\n')}
           </CodeBlock>
         ) : (

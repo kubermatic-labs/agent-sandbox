@@ -1,10 +1,13 @@
 import {
   Alert, AppShell, BrandProvider, Button, ConfirmDialog, ErrorState, Sidebar, SidebarBrand, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, ThemeProvider, ThemeToggle,
+  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, ThemeProvider, useTheme,
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { connect, forgetProject, message, onQuit, pickProject, profiles, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
+import {
+  connect, forgetProject, message, onQuit, pickProject, profiles, saveSettings, setupChecks, stopSandbox,
+  type Check, type Info, type Overview, type Sandbox, type Settings, type Task,
+} from './api';
 import { CleanupPage } from './CleanupPage';
 import { CommandError, FindingsAlert, useAction, useLoad } from './common';
 import { LogsPage } from './LogsPage';
@@ -13,12 +16,14 @@ import { ProfilesPage } from './ProfilesPage';
 import { ProjectPage } from './ProjectPage';
 import { QuitDialog } from './QuitDialog';
 import { SandboxList } from './SandboxList';
+import { SettingsPage } from './SettingsPage';
+import { SetupPage } from './SetupPage';
 import { TaskTab } from './TaskTab';
 import { folderName, visible } from './text';
 import { useStatus } from './useStatus';
 import { useTasks, type Result, type Tab } from './useTasks';
 
-type View = { page: 'sandboxes' } | { page: 'profiles' } | { page: 'cleanup'; root?: string } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
+type View = { page: 'sandboxes' } | { page: 'profiles' } | { page: 'cleanup'; root?: string } | { page: 'settings' } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
 
 const HOME: View = { page: 'sandboxes' };
 const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projectId, f.path, f.reason]);
@@ -26,43 +31,63 @@ const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projec
 export function App() {
   return (
     <BrandProvider brand={{ name: 'agent-sandbox', logo: <span className="font-bold">agent-sandbox</span>, href: '#' }}>
-      <ThemeProvider defaultTheme="system">
+      {/* The app's own settings keep the theme. */}
+      <ThemeProvider defaultTheme="system" storageKey={null}>
         <Start />
       </ThemeProvider>
     </BrandProvider>
   );
 }
 
+/** Connects to the CLI and checks the system; shows the setup page if something is missing (desktop spec 9.4). */
 function Start() {
   const [info, setInfo] = useState<Info>();
-  const [connectError, setConnectError] = useState<string>();
+  const [checks, setChecks] = useState<Check[]>();
+  const [error, setError] = useState<string>();
+  const [ready, setReady] = useState(false);
+  const { setTheme } = useTheme();
 
   const reconnect = useCallback(async () => {
-    setConnectError(undefined);
+    setError(undefined);
     try {
-      setInfo(await connect());
+      const now = await connect();
+      setTheme(now.settings.theme);
+      const found = await setupChecks();
+      setInfo(now);
+      setChecks(found);
+      setReady(!now.problem && !found.some((c) => c.state === 'failed'));
     } catch (e) {
-      setConnectError(message(e));
+      setError(message(e));
     }
-  }, []);
+  }, [setTheme]);
   useEffect(() => void reconnect(), [reconnect]);
 
-  if (!info || connectError || info.problem) {
-    const problem = connectError ?? info?.problem;
+  const save = useCallback(
+    async (settings: Settings) => {
+      await saveSettings(settings);
+      setTheme(settings.theme);
+      if (settings.cliPath !== info?.settings.cliPath) await reconnect();
+      else setInfo((old) => old && { ...old, settings });
+    },
+    [info, reconnect, setTheme],
+  );
+
+  if (error || !info || !checks) {
     return (
       <main className="flex h-screen items-center justify-center p-8">
-        {problem ? (
-          <ErrorState title="agent-sandbox is not ready" error={visible(problem)} onRetry={() => void reconnect()} />
+        {error ? (
+          <ErrorState title="agent-sandbox is not ready" error={visible(error)} onRetry={() => void reconnect()} />
         ) : (
           <p role="status">Looking for agent-sandbox…</p>
         )}
       </main>
     );
   }
-  return <Main info={info} />;
+  if (!ready) return <SetupPage info={info} checks={checks} onCheck={reconnect} onSave={save} onContinue={() => setReady(true)} />;
+  return <Main info={info} onSave={save} />;
 }
 
-function Main({ info }: { info: Info }) {
+function Main({ info, onSave }: { info: Info; onSave: (settings: Settings) => Promise<void> }) {
   const [view, setView] = useState<View>(HOME);
   const [draft, setDraft] = useState<SessionDraft>();
   const [ending, setEnding] = useState<Tab>();
@@ -130,6 +155,11 @@ function Main({ info }: { info: Info }) {
                     Cleanup
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={view.page === 'settings'} onClick={() => setView({ page: 'settings' })}>
+                    Settings
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroup>
             {tabs.length > 0 && (
@@ -148,7 +178,6 @@ function Main({ info }: { info: Info }) {
             )}
           </SidebarContent>
           <SidebarFooter>
-            <ThemeToggle />
             <p className="text-xs">agent-sandbox {visible(info.cli.version)}</p>
           </SidebarFooter>
         </Sidebar>
@@ -209,6 +238,7 @@ function Main({ info }: { info: Info }) {
                 if (root) setView({ page: 'project', root });
               })
             }
+            onSetup={() => setView({ page: 'settings' })}
             onForget={(root) => void pick.run(() => forgetProject(root)).then(refresh)}
           />
         )}
@@ -233,19 +263,21 @@ function Main({ info }: { info: Info }) {
           <ProfilesPage profiles={credentials.data} error={credentials.error} reload={credentials.reload} onTask={openTask} />
         )}
         {view.page === 'cleanup' && <CleanupPage key={view.root} root={view.root} projects={status?.projects ?? []} refresh={refresh} />}
+        {view.page === 'settings' && <SettingsPage info={info} busy={running.length > 0} onSave={onSave} onTask={openTask} />}
         <div className={view.page === 'tab' ? 'min-h-0 flex-1' : undefined}>
           {tabs.map((t) => (
             <TaskTab
               key={t.key}
               tab={t}
               active={view.page === 'tab' && view.key === t.key}
+              webgl={info.settings.renderer === 'webgl'}
               onStarted={(terminalId) => started(t, terminalId)}
               onEnded={(result) => void ended(t, result)}
               onEnd={() => setEnding(t)}
               onRestart={() => setView({ page: 'tab', key: restart(t.key) })}
               onClose={() => {
                 remove(t.key);
-                setView(t.task.kind === 'session' ? HOME : t.task.kind === 'login' ? { page: 'profiles' } : { page: 'project', root: t.task.root });
+                setView(t.task.kind === 'session' ? HOME : t.task.kind === 'login' ? { page: 'profiles' } : t.task.kind === 'service' ? { page: 'settings' } : { page: 'project', root: t.task.root });
               }}
             />
           ))}

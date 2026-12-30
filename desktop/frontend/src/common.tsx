@@ -1,4 +1,6 @@
-import { Alert, CopyButton, StatusBadge, type StatusTone } from '@kubermatic/ui-kit';
+import {
+  Alert, CopyButton, Field, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, StatusBadge, type StatusTone,
+} from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { message, type Finding, type Sandbox } from './api';
@@ -93,4 +95,31 @@ export function useAction() {
     }
   }, []);
   return { busy, error, run };
+}
+
+interface ChoiceProps {
+  label: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  options: { value: string; label: string }[];
+}
+
+/** A labelled select as wide as its form; the kit's FilterSelect cuts long options. */
+export function Choice({ label, value, onValueChange, options }: ChoiceProps) {
+  return (
+    <Field label={label}>
+      <Select value={value} onValueChange={(v) => onValueChange(v as string)} items={options}>
+        <SelectTrigger className="data-placeholder:text-foreground w-full max-w-md">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
 }

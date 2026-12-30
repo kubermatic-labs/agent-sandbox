@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
+	"k8c.io/agent-sandbox/desktop/internal/setup"
 	"k8c.io/agent-sandbox/desktop/internal/store"
 )
 
@@ -20,6 +21,7 @@ type fakeUI struct {
 	mu     sync.Mutex
 	events []string
 	folder string
+	url    string
 	quits  int
 }
 
@@ -41,6 +43,7 @@ func (u *fakeUI) seen(name string) bool {
 }
 
 func (u *fakeUI) PickFolder(string) (string, error) { return u.folder, nil }
+func (u *fakeUI) OpenURL(url string) error          { u.url = url; return nil }
 func (u *fakeUI) Quit()                             { u.quits++ }
 
 // world has a fake CLI in PATH and returns what connect needs.
@@ -172,6 +175,58 @@ func TestOpenedProjects(t *testing.T) {
 	}
 	if _, err := os.Stat(sub); err != nil {
 		t.Error("forgetting a project touched its folder")
+	}
+}
+
+func TestSettings(t *testing.T) {
+	ctx := context.Background()
+	a, env, home, bin := world(t, noStatus)
+	s := store.Settings{Theme: "dark", Renderer: "dom"}
+	if err := a.SaveSettings(s); err == nil {
+		t.Error("saved before the settings were read")
+	}
+	if _, err := a.connect(ctx, env, home); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	writeCLI(t, project, noStatus)
+	if err := a.store.AddProject(project); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"missing": bin + "/gone", "a folder": bin, "in a project": project + "/agent-sandbox"} {
+		s.CLIPath = path
+		if err := a.SaveSettings(s); err == nil {
+			t.Errorf("CLI path that is %s: accepted", name)
+		}
+	}
+	other := t.TempDir()
+	writeCLI(t, other, strings.Replace(noStatus, `"v1"`, `"v2"`, 1))
+	s.CLIPath = other + "/agent-sandbox"
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	info, err := a.connect(ctx, env, home)
+	if err != nil || info.Settings != s || info.CLI.Version != "v2" {
+		t.Errorf("%+v, %v", info, err)
+	}
+}
+
+// The setup page has to work without a CLI, too.
+func TestSetupChecksWithoutACLI(t *testing.T) {
+	ctx := context.Background()
+	a, _, home, _ := world(t, "")
+	if _, err := a.SetupChecks(ctx, localHost); err == nil {
+		t.Error("checked before the environment was read")
+	}
+	if _, err := a.connect(ctx, []string{"PATH=/nonexistent"}, home); err != nil {
+		t.Fatal(err)
+	}
+	checks, err := a.SetupChecks(ctx, localHost)
+	if err != nil || len(checks) < 3 || checks[0].State != setup.Failed {
+		t.Errorf("%+v, %v", checks, err)
+	}
+	if err := a.OpenContainerReleases(); err != nil || !strings.HasPrefix(a.ui.(*fakeUI).url, "https://github.com/apple/container/") {
+		t.Errorf("%v, %q", err, a.ui.(*fakeUI).url)
 	}
 }
 
