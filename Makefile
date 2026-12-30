@@ -52,3 +52,22 @@ lint:
 
 govulncheck: ## Check dependencies for known vulnerabilities.
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+# The desktop app (desktop/README.md) is a module of its own. It needs cgo, Node 24 and, on Linux, WebKitGTK.
+desktop-build desktop-lint: export CGO_ENABLED := 1
+
+.PHONY: desktop-build
+desktop-build: ## Build desktop/dist/agent-sandbox-desktop.
+	(cd desktop/frontend && npm ci --ignore-scripts && npm run build)
+	(cd desktop && go build -trimpath -o dist/agent-sandbox-desktop .)
+
+.PHONY: desktop-test
+desktop-test: ## Run the desktop app's unit tests.
+	(cd desktop && go test ./internal/...)
+	(cd desktop/frontend && npm ci --ignore-scripts && npm test)
+
+.PHONY: desktop-lint
+desktop-lint: ## Lint the desktop app.
+	(cd desktop && go vet ./... && go vet -tags integration ./test)
+	(! grep -rn '"k8c.io/agent-sandbox/\(internal\|cmd\)' desktop --include='*.go')
+	(! grep -rn 'dangerouslySetInnerHTML' desktop/frontend/src)
