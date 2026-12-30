@@ -12,11 +12,12 @@ interface Props {
   missing?: boolean;
   refresh: () => Promise<unknown>;
   onSession: (sandbox: Sandbox) => void;
+  onLogs: (sandbox: Sandbox) => void;
 }
 
 const GIT: Record<string, string> = { ro: 'Read-only', worktree: 'Worktree' };
 
-export function SandboxTable({ label, sandboxes, missing, refresh, onSession }: Props) {
+export function SandboxTable({ label, sandboxes, missing, refresh, onSession, onLogs }: Props) {
   const [stopping, setStopping] = useState<Sandbox>();
   const { busy, error, run } = useAction();
   const count = stopping?.sessions;
@@ -49,6 +50,11 @@ export function SandboxTable({ label, sandboxes, missing, refresh, onSession }: 
                   {!missing && (
                     <Button size="sm" variant="outline" onClick={() => onSession(s)}>
                       Open session
+                    </Button>
+                  )}
+                  {!missing && (
+                    <Button size="sm" variant="ghost" onClick={() => onLogs(s)}>
+                      Logs
                     </Button>
                   )}
                   {!missing && s.state === 'running' && (

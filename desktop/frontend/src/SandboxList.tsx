@@ -12,12 +12,13 @@ interface Props {
   refresh: () => Promise<unknown>;
   onProject: (root: string) => void;
   onSession: (root: string, sandbox?: Sandbox) => void;
+  onLogs: (sandbox: Sandbox) => void;
   onPick: () => void;
   onForget: (root: string) => void;
 }
 
 /** Every project with its sandboxes, by folder name. */
-export function SandboxList({ status, error, updatedAt, refresh, onProject, onSession, onPick, onForget }: Props) {
+export function SandboxList({ status, error, updatedAt, refresh, onProject, onSession, onLogs, onPick, onForget }: Props) {
   const unknown = status?.sandboxes.filter((s) => !s.projectRoot) ?? [];
   const homeless = status?.findings.filter((f) => !f.projectRoot) ?? [];
   return (
@@ -67,7 +68,7 @@ export function SandboxList({ status, error, updatedAt, refresh, onProject, onSe
           >
             <FindingsAlert findings={findings} />
             {sandboxes.length ? (
-              <SandboxTable label={`Sandboxes of ${name}`} sandboxes={sandboxes} missing={p.missing} refresh={refresh} onSession={(s) => onSession(p.root, s)} />
+              <SandboxTable label={`Sandboxes of ${name}`} sandboxes={sandboxes} missing={p.missing} refresh={refresh} onSession={(s) => onSession(p.root, s)} onLogs={onLogs} />
             ) : (
               <p className="text-muted-foreground text-sm">No sandboxes.</p>
             )}
@@ -76,7 +77,7 @@ export function SandboxList({ status, error, updatedAt, refresh, onProject, onSe
       })}
       {unknown.length > 0 && (
         <Section title="Unknown project" description="The project of these sandboxes was never recorded.">
-          <SandboxTable label="Sandboxes of unknown projects" sandboxes={unknown} missing refresh={refresh} onSession={() => {}} />
+          <SandboxTable label="Sandboxes of unknown projects" sandboxes={unknown} missing refresh={refresh} onSession={() => {}} onLogs={() => {}} />
         </Section>
       )}
     </div>

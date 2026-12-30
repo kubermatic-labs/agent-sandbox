@@ -70,6 +70,18 @@ func TestProjectQueriesReadTheCLIsGoldens(t *testing.T) {
 	}
 }
 
+func TestLogs(t *testing.T) {
+	if got := calls(t, "echo denied", func(c *Client, root string) error {
+		s, err := c.Logs(context.Background(), root, "dev")
+		if s != "denied\n" {
+			t.Errorf("%q", s)
+		}
+		return err
+	}); got != "logs -n dev --tail 2000" {
+		t.Error(got)
+	}
+}
+
 func TestOldCLIWithoutProjectRoot(t *testing.T) {
 	root := t.TempDir()
 	s, err := fakeCLI(t, `echo '{"version":1,"sandboxes":[],"findings":[]}'`).ProjectStatus(context.Background(), root)

@@ -210,6 +210,15 @@ func (a *App) StopSandbox(ctx context.Context, host, root, name string) error {
 	return c.Stop(ctx, root, name)
 }
 
+// Logs returns the end of a sandbox's log.
+func (a *App) Logs(ctx context.Context, host, root, name string) (string, error) {
+	c, err := a.on(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	return c.Logs(ctx, root, name)
+}
+
 // PickProject asks for a project folder, remembers its project and returns the
 // project's root, or "" if none was chosen.
 func (a *App) PickProject(ctx context.Context) (string, error) {

@@ -31,6 +31,7 @@ export const api = {
   connect: vi.fn<typeof API.connect>(async () => ({ settings, cli: { path: '/usr/bin/agent-sandbox', version: 'v1.2.3', others: [] }, problem: '' })),
   getStatus: vi.fn<typeof API.getStatus>(async () => overview()),
   stopSandbox: vi.fn<typeof API.stopSandbox>(async () => {}),
+  logs: vi.fn<typeof API.logs>(async () => ''),
   pickProject: vi.fn<typeof API.pickProject>(async () => ''),
   forgetProject: vi.fn<typeof API.forgetProject>(async () => {}),
   projectFindings: vi.fn<typeof API.projectFindings>(async () => golden('status').findings),

@@ -73,6 +73,7 @@ const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
 export const connect = () => call<Info>('Connect');
 export const getStatus = () => call<Overview>('Status', LOCAL);
 export const stopSandbox = (root: string, name: string) => call<void>('StopSandbox', LOCAL, root, name);
+export const logs = (root: string, name: string) => call<string>('Logs', LOCAL, root, name);
 export const pickProject = () => call<string>('PickProject');
 export const forgetProject = (root: string) => call<void>('ForgetProject', LOCAL, root);
 export const projectFindings = (root: string) => call<Finding[]>('ProjectFindings', LOCAL, root);

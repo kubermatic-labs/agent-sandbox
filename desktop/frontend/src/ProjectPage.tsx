@@ -30,10 +30,11 @@ interface Props {
   refresh: () => Promise<unknown>;
   onBack: () => void;
   onSession: (root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => void;
+  onLogs: (sandbox: Sandbox) => void;
   onTask: (task: Task) => void;
 }
 
-export function ProjectPage({ root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onTask }: Props) {
+export function ProjectPage({ root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onLogs, onTask }: Props) {
   const missing = status?.projects.find((p) => p.root === root)?.missing ?? false;
   const trust = useLoad(useCallback(async () => (missing ? undefined : trustState(root)), [root, missing]));
   const trees = useLoad(useCallback(async () => (missing ? [] : worktrees(root)), [root, missing]));
@@ -112,7 +113,7 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
         )}
         <Section title="Sandboxes">
           {sandboxes.length ? (
-            <SandboxTable label="Sandboxes" sandboxes={sandboxes} missing={missing} refresh={refresh} onSession={(s) => onSession(root, s)} />
+            <SandboxTable label="Sandboxes" sandboxes={sandboxes} missing={missing} refresh={refresh} onSession={(s) => onSession(root, s)} onLogs={onLogs} />
           ) : (
             <p className="text-muted-foreground text-sm">No sandboxes.</p>
           )}

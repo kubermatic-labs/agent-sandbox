@@ -41,6 +41,20 @@ func (c *Client) Stop(ctx context.Context, root, name string) error {
 	return err
 }
 
+// logLines is how much of a log the app shows.
+const logLines = "2000"
+
+// Logs returns the end of a sandbox's log.
+func (c *Client) Logs(ctx context.Context, root, name string) (string, error) {
+	if err := c.check(root, name); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	b, err := c.run(ctx, root, "logs", "-n", name, "--tail", logLines)
+	return string(b), err
+}
+
 // Worktree is one entry of `worktree list --json`. Pointers are nil if unknown.
 type Worktree struct {
 	Name    string `json:"name"`

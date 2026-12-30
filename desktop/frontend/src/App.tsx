@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { connect, forgetProject, message, onQuit, pickProject, stopSandbox, type Info, type Overview, type Sandbox, type Task } from './api';
 import { CommandError, FindingsAlert, useAction } from './common';
+import { LogsPage } from './LogsPage';
 import { NewSession, type SessionDraft } from './NewSession';
 import { ProjectPage } from './ProjectPage';
 import { QuitDialog } from './QuitDialog';
@@ -15,7 +16,7 @@ import { folderName, visible } from './text';
 import { useStatus } from './useStatus';
 import { useTasks, type Result, type Tab } from './useTasks';
 
-type View = { page: 'sandboxes' } | { page: 'project'; root: string } | { page: 'tab'; key: number };
+type View = { page: 'sandboxes' } | { page: 'project'; root: string } | { page: 'logs'; root: string; name: string; back: View } | { page: 'tab'; key: number };
 
 const HOME: View = { page: 'sandboxes' };
 const findingKey = (f: Overview['findings'][number]) => JSON.stringify([f.projectId, f.path, f.reason]);
@@ -78,6 +79,8 @@ function Main({ info }: { info: Info }) {
     [],
   );
 
+  const openLogs = (s: Sandbox) => setView({ page: 'logs', root: s.projectRoot, name: s.name, back: view });
+
   const running = tabs.filter((t) => !t.result);
   useEffect(() => onQuit(() => setQuitting(true)), []);
 
@@ -103,7 +106,7 @@ function Main({ info }: { info: Info }) {
             <SidebarGroup>
               <SidebarMenu>
                 <SidebarMenuItem>
-                  <SidebarMenuButton isActive={view.page === 'sandboxes' || view.page === 'project'} onClick={() => setView(HOME)}>
+                  <SidebarMenuButton isActive={['sandboxes', 'project', 'logs'].includes(view.page)} onClick={() => setView(HOME)}>
                     Sandboxes
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -178,6 +181,7 @@ function Main({ info }: { info: Info }) {
             refresh={refresh}
             onProject={(root) => setView({ page: 'project', root })}
             onSession={newSession}
+            onLogs={openLogs}
             onPick={() =>
               void pick.run(async () => {
                 const root = await pickProject();
@@ -199,9 +203,11 @@ function Main({ info }: { info: Info }) {
             refresh={refresh}
             onBack={() => setView(HOME)}
             onSession={newSession}
+            onLogs={openLogs}
             onTask={openTask}
           />
         )}
+        {view.page === 'logs' && <LogsPage root={view.root} name={view.name} onBack={() => setView(view.back)} />}
         <div className={view.page === 'tab' ? 'min-h-0 flex-1' : undefined}>
           {tabs.map((t) => (
             <TaskTab

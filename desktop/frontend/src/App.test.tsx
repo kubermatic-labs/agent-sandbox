@@ -150,6 +150,21 @@ test('removing a worktree with changes needs its name', async () => {
   expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
 });
 
+test('shows a log as text, and an error', async () => {
+  await start();
+  api.logs.mockResolvedValueOnce(`rules loaded\ndenied ${HOSTILE}\n`);
+  await user.click((await region('blog')).getByRole('button', { name: 'Logs' }));
+  expect(await screen.findByText(/rules loaded/)).toHaveTextContent(`denied ${HOSTILE_SHOWN}`);
+  expect(api.logs).toHaveBeenCalledWith('/src/blog', 'default');
+  await expectAccessible();
+  api.logs.mockRejectedValueOnce('no sandbox default');
+  await click('Refresh');
+  expect(await screen.findByText('no sandbox default')).toBeVisible();
+  expect(screen.getByText(/rules loaded/)).toBeVisible();
+  await user.click(screen.getAllByRole('button', { name: 'Sandboxes' }).at(-1)!);
+  expect(await region('blog')).toBeTruthy();
+});
+
 test('a session has a valid name and git mode', async () => {
   await start();
   await user.click((await region('shop')).getByRole('button', { name: 'New session' }));
