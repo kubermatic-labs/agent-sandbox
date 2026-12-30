@@ -14,7 +14,7 @@ container system start        # agent-sandbox never starts the service
 agent-sandbox status --all    # prints the hint if the service is down
 ```
 
-Build the tool with `make install` so the Linux guest binary is embedded. Keep projects under `$HOME`, not `$TMPDIR`.
+Install the darwin/arm64 release, or build with `make install` so the Linux guest binary is embedded. Keep projects under `$HOME`, not `$TMPDIR`.
 
 ## Differences
 
@@ -22,13 +22,14 @@ Build the tool with `make install` so the Linux guest binary is embedded. Keep p
 - **Hardening is done by agent-sandbox.** Apple applies no seccomp, user namespace or `no-new-privileges`, so `_init`
   installs podman's default seccomp profile and every session goes through the `_session` shim, which sets
   `no_new_privs`, installs the filter and verifies uid/gid/capabilities before exec.
-- **Directories only.** Single files cannot be mounted. Read-only project files use `--read-only-path`; read-write
-  single-file mounts work only if the file's folder could itself be mounted read-write (the folder is shared with the VM
+- **Directories only.** Single files cannot be mounted directly. Read-only project files use `--read-only-path`. A
+  read-only file from outside the project is copied when the sandbox starts, so later host edits need a restart.
+  Read-write single-file mounts work only if the file's folder could itself be mounted read-write (the folder is shared with the VM
   while it runs; `_init` binds the file and detaches the folder before sessions). `~/todo.txt` or `~/.gitconfig` is
   refused: put the file in a folder of its own, like `~/notes/todo.txt`.
 - **Per-sandbox network.** Each sandbox gets its own network; sandboxes cannot reach each other. The Mac is the gateway
-  `x.y.z.1` and the only accepted DNS server in `restricted`/`allowlist`. At most 63 networks can exist; run
-  `agent-sandbox prune` if you hit the limit.
+  `x.y.z.1` and the only accepted DNS server in `restricted`/`allowlist`. At most 63 networks can exist;
+  `agent-sandbox stop` and `prune` free them.
 - **Host-directory volumes.** Home and cache state live in `~/.local/share/agent-sandbox/volumes/<project-id>/` and are
   shared by all sandboxes of a project (concurrently). Old named volumes migrate automatically on first use; migration
   refuses while any sandbox container of the project exists (stop and prune containers first).

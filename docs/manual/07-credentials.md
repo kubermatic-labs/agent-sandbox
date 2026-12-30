@@ -28,13 +28,20 @@ agent-sandbox --profile claude -- claude
 ```
 
 - On a terminal `login` prompts for each preset variable (Enter skips), then for extra variables; input is not echoed.
-  Replacing an existing profile asks first; without a terminal it is refused unless you pass `--yes` (`-y`). A profile needs at least one variable.
+  With stderr redirected, the prompts go to `/dev/tty`. Ctrl-C, Ctrl-\ or Ctrl-Z during hidden input aborts, saves
+  nothing and restores the terminal.
+- Without a terminal `login` reads `KEY=VALUE` lines from stdin; blank lines and `#` comments are skipped.
+- Replacing an existing profile asks first; without a terminal it is refused unless you pass `--yes` (`-y`). A
+  profile needs at least one variable.
 - Profile names: `[a-z0-9][a-z0-9-]{0,30}`. Keys follow the config `env` rules. Values are non-empty, no NUL. At most
   about 2 KB per profile.
 - `claude setup-token` on the host produces the token for `CLAUDE_CODE_OAUTH_TOKEN`.
 - Select a profile per run with `--profile NAME`, or set `profile = "claude"` in the global or project config.
   `--profile=""` runs without one.
 - Each write is read back and compared; a failed verification means nothing is reported as saved.
+- A profile is not part of the sandbox's config: editing it or switching `--profile` takes effect in the next session
+  without a restart, and sessions of one sandbox can use different profiles. The sandbox's init and allowlist proxy
+  never see the values.
 - The profile is read at the start of the invocation. A missing profile or an unreachable keychain fails before any
   image or container step.
 - Delivery: values go into the environment of the `podman exec` / `container exec` process; the command line carries
@@ -44,8 +51,14 @@ agent-sandbox --profile claude -- claude
 ## secrets.env
 
 `~/.config/agent-sandbox/secrets.env`, global only, one `KEY=value` per line (for example `CLAUDE_CODE_OAUTH_TOKEN`,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`).
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`). The file is optional.
 
+```sh
+CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...
+OPENAI_API_KEY=sk-...
+```
+
+- A project's config cannot name another env file.
 - It must be a regular file (not a symlink) with mode exactly `0600`; otherwise agent-sandbox refuses to start and
   prints the `chmod`.
 - The runtime reads it (`--env-file`); agent-sandbox does not parse it.
@@ -56,4 +69,6 @@ agent-sandbox --profile claude -- claude
 ## Advice
 
 The agent can read whatever it is given. Use narrowly scoped, revocable tokens. In `open` and `restricted` modes it can
-send them anywhere. See [chapter 11](11-security.md).
+send them anywhere. `secrets.env` is shared by all projects, so one leak affects all of them. For other credentials a
+project needs (a kubeconfig, a registry token), prefer a read-only [mount](04-configuration.md#mounts) in that project.
+See [chapter 11](11-security.md).

@@ -36,12 +36,15 @@ config dir, data dir, `$XDG_RUNTIME_DIR`, `~/.ssh` or `~/.gnupg`, or when its pa
 
 - The project at its **real host path**, read-write, so error messages and `file:line` links match the host. The cwd
   maps into it.
-- A per-project home (`$HOME` has the host user's path) that persists between sandbox restarts: agent settings,
+- A per-project home (`$HOME` has the host user's path, in its raw spelling even when it is a symlink) that persists between sandbox restarts: agent settings,
   transcripts, shell history. It is never shared with other projects and is not your real home.
 - Optional per-project cache volumes (`go`, `npm`, `pip`).
 - An image with git, ripgrep, fd, jq, curl, make, gcc, gh, python3, and the `claude`, `opencode` and `pi` agents baked
   in with auto-update disabled.
 - Whatever you list in `mounts`.
+
+If your `$HOME` is a symlink, a project below it is still mounted at its resolved host path, so inside the sandbox it is
+not nested under `$HOME`. The resolved path of `$HOME` is used only for host-side protection checks.
 
 Not visible: the rest of your home, your host agent logins, the container runtime socket.
 

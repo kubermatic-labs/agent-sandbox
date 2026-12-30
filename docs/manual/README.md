@@ -4,11 +4,9 @@
 that can see only the project. On Linux the sandbox is a rootless podman container; on macOS it is an Apple
 `container` lightweight VM.
 
-This manual is the task-oriented guide. Two other documents are authoritative:
-
-- [README.md](../../README.md): the user-facing contract (CLI, config keys, residual risks).
-- [Design spec](../specs/2026-11-12-agent-sandbox-design.md): the approved design and its reasoning. Section numbers
-  quoted below, such as "spec 4.4", refer to it.
+New here? Start with the short [README](../../README.md). This manual is the full user-facing contract: CLI, config
+keys and residual risks. The [design spec](../specs/2026-11-12-agent-sandbox-design.md) is the approved design and its
+reasoning; section numbers quoted in the manual, such as "spec 4.4", refer to it.
 
 ## Chapters
 

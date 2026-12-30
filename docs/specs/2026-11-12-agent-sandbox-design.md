@@ -926,7 +926,7 @@ named-volume overlays live only inside the session-owned volume, not host files.
 create them, and newly created files are not protected. The post-session scan (section 7) reports any deny-list path
 that exists but was not overlaid, and also reports an in-tree deny-list path whose intermediate component is a
 symlink (host tools follow it) without hashing the target, so creation or a symlinked parent is at least detected.
-Document the gap in the README.
+Document the gap in the manual.
 
 ### 5.3 `git = "worktree"`
 
@@ -1204,7 +1204,7 @@ is additionally covered by the Linux goldens and unit tests when no Linux box is
 
 ## 11. Residual risks
 
-The README states these plainly:
+The manual (`docs/manual/11-security.md`) states these plainly; the README summarizes the main ones:
 
 - Kernel and runtime escapes are out of scope (section 1).
 - The agent can read the tokens in `secrets.env`. In `open` and `restricted` modes it can send them anywhere. They are
@@ -1663,7 +1663,7 @@ so a project under the resolved real home is not lexically nested under the raw 
 post-session scan reports in-tree deny-list paths reached through a symlinked
 intermediate component for the exact configured spelling and for case-folded candidates discovered through that
 symlink's name (without following the target), while snapshots skip the target (and skip non-regular entries such as
-Unix sockets); an overlay key that does not exist does not cover a distinct folded sibling. The README documents
+Unix sockets); an overlay key that does not exist does not cover a distinct folded sibling. The manual documents
 `diskutil apfs addVolume … "Case-sensitive APFS" Code` and the residual risk. When the data dir is on a
 case-insensitive volume and the project root is not, worktrees go to `.agent-sandbox-worktrees` at the root of the
 project's volume instead (section 5.3); the mount point comes from `statfs`.
@@ -1745,8 +1745,8 @@ same artifact `make build` produces). Release archives are named
 `agent-sandbox_<version>_<os>_<arch>.tar.gz` and include `LICENSE`, `NOTICE` and `README.md`; `checksums.txt`
 covers every archive, and a keyless Sigstore (cosign v3 bundle) signature `checksums.txt.sigstore.json` is published
 alongside it by `.github/workflows/release.yml` (triggered by `v0.*` tags, using goreleaser-action v7, cosign and
-syft with `id-token: write`/`contents: write`). An SBOM per archive is generated with syft. The README documents
+syft with `id-token: write`/`contents: write`). An SBOM per archive is generated with syft. The manual documents
 verifying the checksum file with `cosign verify-blob` and checking the archive's sha256 line before extracting the
 single `agent-sandbox` binary. The darwin binary is not notarized; archives downloaded with a browser carry the
-quarantine attribute, so the README documents removing it with `xattr -d com.apple.quarantine` (curl downloads do
+quarantine attribute, so the manual documents removing it with `xattr -d com.apple.quarantine` (curl downloads do
 not quarantine).

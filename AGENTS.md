@@ -26,7 +26,8 @@ code.
 
 - `docs/specs/2026-11-12-agent-sandbox-design.md` is the approved design. Package comments cite it as `(spec 4.4)`;
   keep comments and the spec in sync when behavior changes. Section 12 covers the Apple container engine.
-- `README.md` is the user-facing contract: CLI, config keys, residual risks.
+- `docs/manual/` is the user-facing contract: CLI, config keys, residual risks. `README.md` is a short introduction for
+  new users; put details in the manual, not there.
 - `cmd/agent-sandbox/main.go` is the CLI; `internal/app` wires the commands. `_init` (container PID 1), `_proxy`
   (allowlist proxy), `_session` (no-new-privileges shim), `_sessions` (session count for Apple container) and
   `_ready` (readiness probe, run as nobody by absolute path) are hidden subcommands, not user API.
@@ -103,7 +104,7 @@ The rationale is in the cited spec sections; read them before changing the code 
 ### Config and platform code
 
 - A new config key needs changes in `internal/config/config.go`, `validate.go`, `configTemplate` in
-  `internal/app/manage.go`, `README.md` and the spec. `allow_case_insensitive_fs` is global only.
+  `internal/app/manage.go`, `docs/manual/04-configuration.md` and the spec. `allow_case_insensitive_fs` is global only.
 - No mutable global platform variable. Select the platform with per-OS files and build tags, and keep pure helpers
   injectable so darwin behaviour can be unit-tested on Linux.
 

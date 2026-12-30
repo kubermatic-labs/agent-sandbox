@@ -85,8 +85,28 @@ Due to their public nature, GitHub and mailing lists are not appropriate places 
 ## Getting Started
 
 - Fork the repository on GitHub
-- Read the [README](README.md) for build and test instructions
+- Read the [README](README.md) to learn what the project does
+- Build and test it as described below
 - Play with the project, submit bugs, submit patches!
+
+### Build and Test
+
+You need Go 1.27, and for the integration tests the runtime of your OS (see the
+[requirements](docs/manual/02-getting-started.md#requirements)).
+
+```sh
+make build          # build dist/agent-sandbox (macOS: embeds the linux/arm64 guest binary)
+make install        # install to $GOBIN (macOS: same)
+make test           # unit tests
+make lint           # gofmt, go vet, golangci-lint
+make integration    # real runtime: rootless podman on Linux, Apple container on macOS; each escape attempt must fail
+```
+
+The integration tests use `AGENT_SANDBOX_CONFIG_DIR` and `AGENT_SANDBOX_DATA_DIR` to keep their state out of yours. They
+never change `XDG_*`, which would also move podman's own configuration and image store. On macOS, integration projects
+live under `$HOME`, not `$TMPDIR`, which is also the runtime dir.
+
+The design and its reasoning are in the [design spec](docs/specs/2026-11-12-agent-sandbox-design.md).
 
 ### Contribution Flow
 

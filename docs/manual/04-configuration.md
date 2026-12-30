@@ -68,9 +68,10 @@ sandbox. `src` is resolved (`~` expanded, symlinks followed) and refused when it
   dir (macOS also `~/Library` and `$TMPDIR`);
 - on macOS, is `/Volumes`, `/System`, `/System/Volumes` or `/System/Volumes/Data` itself, or a `/.vol` path. A
   directory on another volume, such as `/Volumes/Code/shared`, is allowed;
+- on macOS, is or contains `.agent-sandbox-worktrees`, or lies inside it;
 - is an ancestor of the project root or lies inside it;
 - is read-write and a dotfile under `$HOME`, inside a dot-directory under `$HOME`, or overlaps a `$PATH` directory;
-- contains `:` or `,` (macOS also `=`).
+- contains `:` or `,` (macOS also `=`). The same holds for `dst` and the project root.
 
 `dst` must be absolute after `~` expansion, not `/` or `$HOME`, not inside the project, and not touch reserved guest
 paths (`/usr/local/bin/agent-sandbox`, `/cache`, `/run/asb`, `/proc`, `/sys`, `/dev`; macOS also
