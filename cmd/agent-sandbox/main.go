@@ -59,12 +59,15 @@ func main() {
 	}))
 }
 
-// runWithSignals wires SIGINT/SIGTERM to context cancellation for the main
-// run command during startup, so an interrupted startup ends its ready wait,
+// runWithSignals wires SIGINT/SIGTERM/SIGHUP to context cancellation for the
+// main run command during startup, so an interrupted startup ends its ready wait,
 // removes a container it started, and returns context.Canceled instead of
 // dying abruptly and leaving the container and staged copies behind. A second
 // signal during startup restores the default disposition and terminates a
-// command that ignores the context.
+// command that ignores the context, except a SIGHUP that follows a SIGHUP:
+// one closed terminal can send several (from the shell and from the kernel),
+// and they must not cut the cleanup short. SIGHUP stays ignored if it was
+// ignored at start (nohup).
 //
 // Once the session starts, app.Run calls RunOptions.OnSession and signals are
 // no longer fatal: they still reach this handler, so they never kill the
@@ -86,8 +89,12 @@ func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	handled := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		handled = append(handled, syscall.SIGHUP)
+	}
 	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigs, handled...)
 	defer signal.Stop(sigs)
 	done := make(chan struct{})
 	defer close(done)
@@ -95,6 +102,7 @@ func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 	retryArmed := make(chan struct{}, 1)
 	go func() {
 		cancelled := false
+		var first os.Signal // the signal that cancelled
 		for {
 			var sig os.Signal
 			select {
@@ -114,15 +122,17 @@ func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 				// the run context, which only a startup that follows the
 				// session (the idle-race retry) observes.
 				if !cancelled {
-					cancelled = true
+					cancelled, first = true, sig
 					cancel()
 				}
 			case !cancelled:
-				cancelled = true
+				cancelled, first = true, sig
 				cancel()
+			case sig == syscall.SIGHUP && first == syscall.SIGHUP:
+				// The same terminal hangup again.
 			default:
 				signal.Stop(sigs)
-				signal.Reset(os.Interrupt, syscall.SIGTERM)
+				signal.Reset(handled...)
 				if s, ok := sig.(syscall.Signal); ok {
 					_ = syscall.Kill(os.Getpid(), s)
 				}
@@ -147,7 +157,7 @@ func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 }
 
 // usesSignalContext reports whether args invoke the main run command, which
-// should translate SIGINT/SIGTERM into context cancellation. Subcommands
+// should translate SIGINT/SIGTERM/SIGHUP into context cancellation. Subcommands
 // (including the hidden internal ones) keep the default signal behavior.
 func usesSignalContext(args []string) bool {
 	subcommands := map[string]bool{

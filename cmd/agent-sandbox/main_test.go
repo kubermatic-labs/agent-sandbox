@@ -306,7 +306,7 @@ func TestPruneWithoutKindShowsHelp(t *testing.T) {
 // with the cancellation error instead of being terminated by the signal's
 // default disposition.
 func TestSignalWiring(t *testing.T) {
-	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM} {
+	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM, "SIGHUP": syscall.SIGHUP} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=TestSignalHelperProcess")
 			cmd.Env = append(os.Environ(), "ASB_SIGNAL_HELPER=1")
@@ -345,6 +345,17 @@ func TestSignalWiring(t *testing.T) {
 				t.Errorf("stderr = %q, want context canceled", stderr.String())
 			}
 		})
+	}
+}
+
+// A subcommand missing from usesSignalContext would silently get the run
+// command's signal handling.
+func TestEverySubcommandKeepsDefaultSignals(t *testing.T) {
+	code := 0
+	for _, c := range newRootCmd(&code, commands{}).Commands() {
+		if usesSignalContext([]string{c.Name()}) {
+			t.Errorf("subcommand %s is missing from usesSignalContext", c.Name())
+		}
 	}
 }
 
@@ -502,7 +513,7 @@ func TestProxySIGTERMHelperProcess(t *testing.T) {
 // A blocking prompt in a subcommand (trust/prune) keeps the default signal
 // disposition, so SIGINT/SIGTERM still terminates it instead of hanging.
 func TestSignalTerminatesBlockingPromptSubcommand(t *testing.T) {
-	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM} {
+	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM, "SIGHUP": syscall.SIGHUP} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=TestPromptSubcommandHelper")
 			cmd.Env = append(os.Environ(), "ASB_PROMPT_SUB_HELPER=1")
@@ -594,11 +605,79 @@ func TestSecondSignalTerminatesCommandIgnoringContext(t *testing.T) {
 	}
 }
 
-// Once the session starts (RunOptions.OnSession), SIGINT/SIGTERM no longer
+// Closing a terminal can deliver SIGHUP more than once. Repeats must not end
+// the cleanup, but another signal still terminates.
+func TestRepeatedHangupKeepsCleanupRunning(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=TestIgnoreContextHelper")
+	cmd.Env = append(os.Environ(), "ASB_IGNORE_HELPER=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("helper did not become ready: %q, %v", line, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for range 3 {
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("repeated SIGHUP terminated the cleanup: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("exit 0 after SIGTERM")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SIGTERM after SIGHUP did not terminate a command ignoring ctx")
+	}
+}
+
+// nohup starts the CLI with SIGHUP ignored; it must stay ignored.
+func TestNohupKeepsHangupIgnored(t *testing.T) {
+	cmd := exec.Command("sh", "-c", `trap "" HUP; exec "$0" -test.run=TestSignalHelperProcess`, os.Args[0])
+	cmd.Env = append(os.Environ(), "ASB_SIGNAL_HELPER=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("helper did not become ready: %q, %v", line, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("SIGHUP ended a nohup run: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// Once the session starts (RunOptions.OnSession), SIGINT/SIGTERM/SIGHUP no longer
 // cancel or kill the wrapper: the session handles them, and the wrapper
 // always survives to run the post-session scan (spec 4.2, 7).
 func TestSignalsDuringSessionReachPostScan(t *testing.T) {
-	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM} {
+	for name, sig := range map[string]os.Signal{"SIGINT": os.Interrupt, "SIGTERM": syscall.SIGTERM, "SIGHUP": syscall.SIGHUP} {
 		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=TestSessionSignalsHelper")
 			cmd.Env = append(os.Environ(), "ASB_SESSION_HELPER=1")
