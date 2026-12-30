@@ -112,7 +112,7 @@ func (t *TailBuffer) Bytes() []byte {
 // Stream implements Runner. It is meant for long-running interactive
 // commands: SIGINT and SIGQUIT reach the child directly through the
 // terminal's process group, so the wrapper ignores them; SIGTERM and SIGHUP
-// are forwarded. A child killed by a signal reports 128+signal, like a shell.
+// are forwarded, except a SIGHUP ignored at start (nohup). A child killed by a signal reports 128+signal, like a shell.
 func (c CLI) Stream(ctx context.Context, s Stdio, args ...string) (int, error) {
 	// Honour ctx: non-interactive callers (log reads) bound it, and the
 	// session exec passes a context without cancellation, so an interactive
@@ -124,7 +124,11 @@ func (c CLI) Stream(ctx context.Context, s Stdio, args ...string) (int, error) {
 	}
 
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
+	handled := []os.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // nohup: Notify would undo it
+		handled = append(handled, syscall.SIGHUP)
+	}
+	signal.Notify(sigs, handled...)
 	defer func() {
 		signal.Stop(sigs)
 		close(sigs)

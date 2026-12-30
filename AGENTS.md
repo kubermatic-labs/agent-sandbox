@@ -29,8 +29,8 @@ code.
 - `docs/manual/` is the user-facing contract: CLI, config keys, residual risks. `README.md` is a short introduction for
   new users; put details in the manual, not there.
 - `cmd/agent-sandbox/main.go` is the CLI; `internal/app` wires the commands. `_init` (container PID 1), `_proxy`
-  (allowlist proxy), `_session` (no-new-privileges shim), `_sessions` (session count for Apple container) and
-  `_ready` (readiness probe, run as nobody by absolute path) are hidden subcommands, not user API.
+  (allowlist proxy), `_session` (no-new-privileges shim), `_sessions` (session count for Apple container),
+  `_ready` (readiness probe, run as nobody by absolute path) and `_end-session` (ends a session's processes) are hidden subcommands, not user API.
 
 ## Commands
 

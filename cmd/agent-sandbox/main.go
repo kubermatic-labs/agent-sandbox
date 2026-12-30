@@ -86,7 +86,7 @@ func main() {
 // keep the default signal disposition (login restores the terminal itself
 // when a signal arrives during hidden input): _init has its own signal.Notify loop,
 // _proxy must die on SIGTERM so _init notices via SIGCHLD, _session execs,
-// and _sessions and _ready are short probes.
+// and _sessions, _ready and _end-session are short wrapper commands.
 func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
 	if !usesSignalContext(args) {
 		return runContext(context.Background(), args, stderr, cmds)
@@ -168,7 +168,7 @@ func usesSignalContext(args []string) bool {
 		"init": true, "trust": true, "build": true, "status": true,
 		"stop": true, "worktree": true, "prune": true,
 		"login": true, "logout": true, "profiles": true, "logs": true, "version": true,
-		"_init": true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true,
+		"_init": true, "_proxy": true, "_session": true, "_sessions": true, "_ready": true, "_end-session": true,
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -255,7 +255,7 @@ func newRootCmd(code *int, cmds commands) *cobra.Command {
 		newScaffoldCmd(cmds), newTrustCmd(cmds), newBuildCmd(cmds.build),
 		newStatusCmd(cmds), newLogsCmd(cmds), newStopCmd(cmds), newWorktreeCmd(cmds), newPruneCmd(cmds),
 		newLoginCmd(cmds), newLogoutCmd(cmds), newProfilesCmd(cmds), newVersionCmd(cmds),
-		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newReadyCmd(code), newSessionCmd(code, cmds),
+		newPID1Cmd(code), newProxyCmd(), newSessionsCmd(), newReadyCmd(code), newSessionCmd(code, cmds), newEndSessionCmd(code),
 	)
 	return root
 }
@@ -494,6 +494,20 @@ func newReadyCmd(code *int) *cobra.Command {
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			*code = initd.ReadyMain(initd.ReadyFile, cmd.ErrOrStderr())
+			return nil
+		},
+	}
+}
+
+// newEndSessionCmd ends the processes of one session (spec 4.3). Hidden: the
+// wrapper runs it in the sandbox after a signal ended the exec client.
+func newEndSessionCmd(code *int) *cobra.Command {
+	return &cobra.Command{
+		Use:    "_end-session SESSION",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			*code = initd.EndSessionMain("/proc", args[0], cmd.ErrOrStderr())
 			return nil
 		},
 	}

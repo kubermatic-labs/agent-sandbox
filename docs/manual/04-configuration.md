@@ -45,7 +45,7 @@ a project config is an error.
 ### `env`
 
 Keys match `[A-Za-z_][A-Za-z0-9_]*`. Refused because the wrapper sets them: `HOME`, `PATH`, `USER`, `HTTP_PROXY`,
-`HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, any `GIT_CONFIG*`, and the cache variables
+`HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, `ASB_SESSION`, any `GIT_CONFIG*`, and the cache variables
 (`GOMODCACHE`, `GOCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`). `env` is committed with the repository and shown in the
 trust prompt: do not put secrets in it.
 

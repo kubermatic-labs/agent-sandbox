@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"k8c.io/agent-sandbox/internal/engine"
+	"k8c.io/agent-sandbox/internal/initd"
 	"k8c.io/agent-sandbox/internal/labels"
 	"k8c.io/agent-sandbox/internal/mounts"
 	"k8c.io/agent-sandbox/internal/podman"
@@ -64,6 +65,7 @@ func (e *env) buildExecArgv(rs *runState, plan mounts.Plan, tree string, gitEnv 
 		Env:       sandbox.SessionEnv(rs.cfg.Env, rs.profileKeys(), sessionEnv(rs.cfg, plan, gitEnv)),
 		Cmd:       rs.command,
 	}
+	execIn.Env = append(execIn.Env, initd.SessionKey+"="+rs.session)
 	return sandbox.ExecArgs(execIn)
 }
 

@@ -807,6 +807,16 @@ func (c Client) SessionCount(ctx context.Context, nameOrID string) (int, error) 
 	return n, nil
 }
 
+// EndSession implements engine.Engine. It runs as the session user, so it goes
+// through the _session shim like every process of that user: without it, a
+// session could trace it and escape the seccomp filter and no_new_privs.
+func (c Client) EndSession(ctx context.Context, container, session string, uid, gid int) error {
+	u, g := strconv.Itoa(uid), strconv.Itoa(gid)
+	_, err := c.R.Output(ctx, "exec", "--uid", u, "--gid", g, "--workdir", "/", container,
+		BinaryPath, "_session", "--uid", u, "--gid", g, "--", BinaryPath, "_end-session", session)
+	return err
+}
+
 // networkTimeout bounds every `container network` call. Apple's network
 // helper can wedge (for example when vmnet's address pool is exhausted) and
 // then blocks every network operation without a timeout.

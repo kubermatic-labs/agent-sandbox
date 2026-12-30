@@ -17,7 +17,7 @@ agent-sandbox version [--json]
 agent-sandbox prune {containers|volumes|images|state|all}... [--orphaned | --all-projects] [--base] [--force] [--dry-run [--json] | -y [--expect-plan ID]]
 ```
 
-The hidden `_init`, `_proxy`, `_session`, `_sessions` and `_ready` subcommands are internal, not user API.
+The hidden `_init`, `_proxy`, `_session`, `_sessions`, `_ready` and `_end-session` subcommands are internal, not user API.
 
 ## Run a session (default command)
 
@@ -44,6 +44,11 @@ invocation started, and exits 1; a second signal, other than a repeated SIGHUP, 
 cancellation. Once the session is running, signals belong to the session: they do not stop the wrapper, which always
 runs the post-session scan afterwards. A signal then only aborts a restart of the sandbox (when it went idle just as the
 session began). The scan's waits are bounded.
+
+Closing the terminal, or sending SIGTERM to `agent-sandbox`, during a session also ends its command in the sandbox before
+the scan: the command, the processes in its terminal session and their children get SIGHUP, and SIGKILL after 5 seconds.
+Programs that detached themselves, such as a tmux server, keep running, as they do when a session ends normally. Under
+`nohup`, closing the terminal does not end the session.
 
 ## `init`
 

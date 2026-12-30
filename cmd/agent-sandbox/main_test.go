@@ -267,7 +267,7 @@ func TestManagementCommands(t *testing.T) {
 func TestHiddenInternalCommands(t *testing.T) {
 	code := 0
 	root := newRootCmd(&code, (&recorder{}).cmds())
-	for _, name := range []string{"_sessions", "_ready", "_session"} {
+	for _, name := range []string{"_sessions", "_ready", "_session", "_end-session"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil || cmd.Name() != name || !cmd.Hidden {
 			t.Errorf("%s: cmd=%v err=%v hidden=%v", name, cmd, err, cmd != nil && cmd.Hidden)
@@ -401,6 +401,7 @@ func TestSignalContextRouting(t *testing.T) {
 		{"_session", "--", "true"},
 		{"_sessions"},
 		{"_ready"},
+		{"_end-session", "x"},
 		{"build"},
 		{"trust"},
 		{"status"},

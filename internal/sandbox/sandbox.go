@@ -7,8 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"k8c.io/agent-sandbox/internal/engine"
@@ -105,6 +107,10 @@ type Sandbox struct {
 	OnSession func()
 	OnRetry   func()
 
+	// Session is the exec's initd.SessionKey value. If set, a session whose
+	// engine CLI was ended by a signal is also ended in the container.
+	Session string
+
 	ensured bool // Ensure ran; Exec does not repeat it
 }
 
@@ -155,7 +161,7 @@ func (s *Sandbox) Exec(ctx context.Context, execArgv []string) (int, error) {
 		// to the session, and the wrapper must survive to run the
 		// post-session scan (spec 4.2, 7). Startup around it stays
 		// cancellable.
-		return s.Engine.Exec(context.WithoutCancel(ctx), s.Stdio, engine.ExecSpec{Args: execArgv})
+		return s.execSession(context.WithoutCancel(ctx), execArgv)
 	}
 	code, err := execOnce()
 	if err != nil && code < 0 {
@@ -192,6 +198,42 @@ func (s *Sandbox) Exec(ctx context.Context, execArgv []string) (int, error) {
 		}
 	}
 	return code, err
+}
+
+// endSessionTimeout bounds EndSession. _end-session itself gives up after 7 s.
+const endSessionTimeout = 15 * time.Second
+
+// execSession runs the session. SIGTERM or SIGHUP (a closed terminal) ends the
+// engine's exec client but not the command in the sandbox, which would go on
+// unseen and write after the post-session scan, so it is ended here.
+func (s *Sandbox) execSession(ctx context.Context, execArgv []string) (int, error) {
+	handled := []os.Signal{syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		handled = append(handled, syscall.SIGHUP)
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, handled...)
+	defer signal.Stop(sigs)
+	code, err := s.Engine.Exec(ctx, s.Stdio, engine.ExecSpec{Args: execArgv})
+	if s.Session == "" || err != nil {
+		return code, err
+	}
+	// The terminal's hangup also reaches the client directly, so its exit
+	// status can arrive before the signal does here.
+	signalled := code == 128+int(syscall.SIGHUP) || code == 128+int(syscall.SIGTERM)
+	select {
+	case <-sigs:
+		signalled = true
+	default:
+	}
+	if signalled {
+		ctx, cancel := context.WithTimeout(ctx, endSessionTimeout)
+		defer cancel()
+		if eerr := s.Engine.EndSession(ctx, s.Container, s.Session, s.UID, s.GID); eerr != nil {
+			fmt.Fprintf(s.Log, "agent-sandbox: could not end the session's processes, they may still be running in the sandbox: %v\n", eerr)
+		}
+	}
+	return code, nil
 }
 
 func (s *Sandbox) ensureLocked(ctx context.Context) error {

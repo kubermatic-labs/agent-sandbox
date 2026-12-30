@@ -349,7 +349,7 @@ Validation:
   `/dev` (on macOS also `/opt/agent-sandbox/bin`, `/run/asb-files` and `/run/asb-shares` and their `/var/run` aliases,
   section 12.3): a mount on `/run` could hold a stale `/run/asb/ready` and let a session start before the network
   rules are applied.
-- `env` keys must match `[A-Za-z_][A-Za-z0-9_]*` and must not set reserved keys: `HOME`, `PATH`, `USER`, any
+- `env` keys must match `[A-Za-z_][A-Za-z0-9_]*` and must not set reserved keys: `ASB_SESSION`, `HOME`, `PATH`, `USER`, any
   `GIT_CONFIG*` key, `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, or any env
   var a cache preset sets (`GOMODCACHE`, `GOCACHE`, `npm_config_cache`, `PIP_CACHE_DIR`). Pass-through variables
   (`TERM`, `COLORTERM`, `LANG`, `ZELLIJ`) and anti-telemetry defaults are passed to sessions (section 4.3) but are
@@ -772,7 +772,7 @@ post-session scan (section 7) runs to the end (bounded by the 15 s engine inspec
 exits after it. A session that never started (a cancelled context before its exec, or a failed idle-race restart) leaves
 nothing to scan for. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep the
 default signal disposition: `_init` has its own signal loop, `_proxy` must keep the default SIGTERM disposition so it
-dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready` are short probes. Every non-context
+dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready`/`_end-session` are short wrapper commands. Every non-context
 error while waiting for a freshly started container (probe error, running-check error, exit or timeout) removes the
 container and staged copies using a non-cancelled context. A reused running sandbox is left alone on error; on ready
 timeout it is removed only when `SessionCount` succeeds and returns 0, while active sessions or an unreadable session
@@ -787,6 +787,7 @@ podman exec [-it] --user <uid>:<gid> --workdir <mapped cwd>
   --env <config env, sorted by key>
   --env <credential profile keys, sorted, key-only: values come from the exec CLI's environment, section 3.6>
   --env <cache env> [--env GIT_CONFIG_COUNT=... in worktree mode] [--env HTTP(S)_PROXY/NO_PROXY in allowlist mode]
+  --env ASB_SESSION=<random>
   <container> <cmd...>
 ```
 
@@ -813,6 +814,16 @@ non-root uid, all four Gid fields equal the requested non-zero gid, no supplemen
 CapInh/CapPrm/CapEff/CapAmb == 0, NoNewPrivs == 1, Seccomp == 2) and only then execs CMD, exiting 126 on any mismatch;
 requested uid/gid 0 is refused. The ready poll (`_ready`, run as nobody) and `_sessions` are short wrapper commands
 running the staged binary and skip the shim.
+
+**Ending a session.** Ending the engine's exec client does not end the command in the sandbox. When the wrapper gets
+SIGTERM or SIGHUP (a closed terminal) during a session, it waits for the client to exit and then runs
+`agent-sandbox _end-session <ASB_SESSION value>` in the sandbox as the session user (on macOS through `_session`), before
+the post-session scan. `_end-session` finds the command by its `ASB_SESSION` value and by its parent pid 0: the engine
+starts it from outside the PID namespace, so nothing started inside can be mistaken for it. It sends SIGHUP and SIGCONT
+to the command, the processes in its POSIX session and all their descendants, SIGKILL after 5 s, and fails after 7 s if
+any is left; the wrapper then warns and still scans. This is cleanup, not containment: a process that detached
+beforehand (its own POSIX session and reparented to PID 1) keeps running, as after a normal exit. A SIGHUP ignored at
+start (`nohup`) stays ignored.
 
 ### 4.4 Network modes
 
@@ -1122,7 +1133,8 @@ internal/mounts      # mount plan per git mode and deny-list (security-critical,
 internal/worktree    # git worktree add/list/rm, worktree_copy, placement on case-sensitive volumes
 internal/sandbox     # ensure-running, flock, exec, ready wait, stale detection, host volumes
 internal/initd       # _init: nftables, guest binds and locks, privilege drop, supervisor, reaper;
-                     # _session no-new-privileges shim, _sessions session count, _ready readiness probe
+                     # _session no-new-privileges shim, _sessions session count, _ready readiness probe,
+                     # _end-session ends a session's processes
 internal/seccomp     # podman's default seccomp profile, embedded unmodified (Apple container)
 internal/proxy       # _proxy: CONNECT allowlist proxy
 internal/scan        # post-session scan (nested .git, unprotected deny-list paths), protected-file baselines + state
