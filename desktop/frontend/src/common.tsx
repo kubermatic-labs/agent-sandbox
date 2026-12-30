@@ -1,5 +1,5 @@
 import {
-  Alert, CopyButton, Field, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, StatusBadge, type StatusTone,
+  Alert, Button, CopyButton, Field, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, StatusBadge, type StatusTone,
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -77,24 +77,47 @@ export function useLoad<T>(load: () => Promise<T>) {
   return { data, error, reload };
 }
 
-/** Runs a change with progress; on failure it returns false and keeps the message. */
+const CANCELLED = 'You cancelled it. The step that was under way may still have been finished.';
+
+/** Runs a change with progress; on failure it returns false and keeps the message. cancel ends the change under way. */
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const current = useRef<Promise<unknown>>(undefined);
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
     try {
-      await action();
+      current.current = action();
+      await current.current;
       return true;
     } catch (e) {
-      setError(message(e));
+      setError(e instanceof Error && e.name === 'CancelError' ? CANCELLED : message(e));
       return false;
     } finally {
+      current.current = undefined;
       setBusy(false);
     }
   }, []);
-  return { busy, error, run };
+  // Wails' promises can be cancelled, which cancels the backend's call.
+  const cancel = useCallback(() => {
+    const p = current.current as { cancel?: () => unknown } | undefined;
+    void p?.cancel?.();
+  }, []);
+  return { busy, error, run, cancel };
+}
+
+/** For a confirmation dialog, whose own buttons are off while it is busy. */
+export function CancelAction({ busy, onCancel }: { busy: boolean; onCancel: () => void }) {
+  if (!busy) return null;
+  return (
+    <div className="flex items-center justify-between gap-4 text-sm">
+      <span role="status">Working. If you cancel, the current step is still finished.</span>
+      <Button size="sm" variant="outline" onClick={onCancel}>
+        Cancel now
+      </Button>
+    </div>
+  );
 }
 
 interface ChoiceProps {

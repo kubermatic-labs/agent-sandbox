@@ -225,8 +225,8 @@ function Main({ info, onSave }: { info: Info; onSave: (settings: Settings) => Pr
                 >
                   Stop sandbox
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setLeft(undefined)}>
-                  Keep it
+                <Button size="sm" variant="ghost" onClick={() => (stop.busy ? stop.cancel() : setLeft(undefined))}>
+                  {stop.busy ? 'Cancel' : 'Keep it'}
                 </Button>
               </div>
             }

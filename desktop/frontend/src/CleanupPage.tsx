@@ -4,7 +4,7 @@ import {
 import { useRef, useState } from 'react';
 
 import { planPrune, prune, type Project, type PruneItem, type PruneOptions, type PrunePlan } from './api';
-import { Choice, CommandError, useAction } from './common';
+import { CancelAction, Choice, CommandError, useAction } from './common';
 import { folderName, visible } from './text';
 
 const KIND: Record<string, string> = {
@@ -163,7 +163,9 @@ export function CleanupPage({ projects, root, refresh }: Props) {
         tone="destructive"
         busy={busy}
         verification={homes.length ? { value: only, label: `Type ${only} to confirm` } : undefined}
-      />
+      >
+        <CancelAction busy={removal.busy} onCancel={removal.cancel} />
+      </ConfirmDialog>
     </div>
   );
 }

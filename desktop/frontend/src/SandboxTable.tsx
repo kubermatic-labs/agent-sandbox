@@ -2,7 +2,7 @@ import { Button, ConfirmDialog, Table, TableBody, TableCell, TableHead, TableHea
 import { useState } from 'react';
 
 import { stopSandbox, type Sandbox } from './api';
-import { CommandError, SandboxState, useAction } from './common';
+import { CancelAction, CommandError, SandboxState, useAction } from './common';
 import { folderName, uptime, visible } from './text';
 
 interface Props {
@@ -78,7 +78,7 @@ interface StopProps {
 
 /** Asks before it stops a sandbox. */
 export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
-  const { busy, error, run } = useAction();
+  const { busy, error, run, cancel } = useAction();
   const count = sandbox?.sessions;
   return (
     <>
@@ -104,7 +104,9 @@ export function StopDialog({ sandbox, refresh, onClose }: StopProps) {
         confirmLabel="Stop sandbox"
         tone="destructive"
         busy={busy}
-      />
+      >
+        <CancelAction busy={busy} onCancel={cancel} />
+      </ConfirmDialog>
     </>
   );
 }

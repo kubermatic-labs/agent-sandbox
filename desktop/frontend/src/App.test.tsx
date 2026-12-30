@@ -137,6 +137,27 @@ test('shows a project and reviews its configuration in a terminal', async () => 
   expect(await screen.findByText('Approved')).toBeVisible();
 });
 
+/** A call as Wails makes it: it can be cancelled, and then fails with a CancelError. */
+function cancellable(): Promise<void> & { cancel: () => void } {
+  let fail!: (e: Error) => void;
+  const p = new Promise<void>((_, reject) => (fail = reject));
+  return Object.assign(p, { cancel: vi.fn(() => fail(Object.assign(new Error('Promise cancelled.'), { name: 'CancelError' }))) });
+}
+
+test('stopping a sandbox can be cancelled', async () => {
+  await start();
+  const call = cancellable();
+  api.stopSandbox.mockReturnValueOnce(call);
+  await user.click((await region('blog')).getByRole('button', { name: 'Stop' }));
+  expect(screen.queryByRole('button', { name: 'Cancel now' })).toBeNull();
+  await click('Stop sandbox');
+  await expectAccessible();
+  await click('Cancel now');
+  expect(call.cancel).toHaveBeenCalled();
+  expect(await screen.findByText(/You cancelled it/)).toBeVisible();
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+});
+
 test('removing a worktree with changes needs its name', async () => {
   await start();
   await user.click((await region('shop')).getByRole('button', { name: 'Details' }));
@@ -144,10 +165,15 @@ test('removing a worktree with changes needs its name', async () => {
   await user.click(within(row).getByRole('button', { name: 'Remove' }));
   const dialog = within(await screen.findByRole('alertdialog'));
   expect(dialog.getByText(/uncommitted changes are lost.*Its sandbox is stopped/)).toBeInTheDocument();
+  const call = cancellable();
+  api.removeWorktree.mockReturnValueOnce(call);
   expect(dialog.getByRole('button', { name: 'Remove worktree' })).toBeDisabled();
   await user.type(dialog.getByRole('textbox'), 'dev');
   await user.click(dialog.getByRole('button', { name: 'Remove worktree' }));
   expect(api.removeWorktree).toHaveBeenCalledWith('/src/shop', 'dev', true, false);
+  await click('Cancel now');
+  expect(call.cancel).toHaveBeenCalled();
+  expect(await screen.findByText(/You cancelled it/)).toBeVisible();
 });
 
 test('a running worktree counts as changed, since its agent may have written since it was listed', async () => {

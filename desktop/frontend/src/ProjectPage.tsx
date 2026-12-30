@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { projectFindings, removeWorktree, trustState, worktrees, type Overview, type Sandbox, type Task, type Worktree } from './api';
-import { CommandError, FindingsAlert, useAction, useLoad } from './common';
+import { CancelAction, CommandError, FindingsAlert, useAction, useLoad } from './common';
 import { Outdated } from './SandboxList';
 import { SandboxTable } from './SandboxTable';
 import { folderName, visible } from './text';
@@ -220,6 +220,7 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
             ? ' and any commits that are only on it'
             : removing.ahead > 0 && ` and its ${removing.ahead} new ${removing.ahead === 1 ? 'commit' : 'commits'}`}
         </label>
+        <CancelAction busy={removal.busy} onCancel={removal.cancel} />
       </ConfirmDialog>
     </DetailPage>
   );
