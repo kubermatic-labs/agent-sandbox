@@ -61,6 +61,25 @@ func TestBaselinePersistsAcrossSessions(t *testing.T) {
 	}
 }
 
+// The baseline is JSON: a newline or control character in a path survives it.
+func TestBaselineRoundTripsControlCharacters(t *testing.T) {
+	path := BaselinePath(t.TempDir(), "p-1")
+	want := map[string]FileState{}
+	for _, name := range []string{"a\nb", "a\tb", `a\b"`, "\x1b[2J", "\u202e"} {
+		want["/p/"+name+"/.envrc"] = FileState{Hash: "h", Mode: 0o644}
+	}
+	if err := SaveBaseline(path, Baseline{Files: want}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, got.Files); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
 // The project root keeps the existing baseline path (ro-mode compatibility
 // and earlier versions' files); each worktree tree gets its own, keyed by
 // its absolute path rather than by a sandbox name.

@@ -117,7 +117,7 @@ Prints the release tag, or a pseudo-version for other builds.
 
 | Command | Fields |
 |---|---|
-| `status` | `sandboxes`: `name`, `projectId`, `projectRoot`, `containerId`, `state` (the engine's word), `startedAt`, `exitCode` (`null` unless stopped), `sessions` (`null` unless running), `stale`, `gitMode`. `findings`: recorded post-session findings whose path still exists, with `projectId`, `path`, `reason`. Without `--all` also `projectId` and `projectRoot` of the current project, with it `volumes`: `projectId`, `names` |
+| `status` | `sandboxes`: `name`, `projectId`, `projectRoot`, `containerId`, `state` (the engine's word), `startedAt`, `exitCode` (`null` unless stopped), `sessions` (`null` unless running), `stale`, `gitMode`. `findings`: recorded post-session findings whose path still exists, with `projectId`, `path` (invalid UTF-8 bytes become U+FFFD), `reason`. Without `--all` also `projectId` and `projectRoot` of the current project, with it `volumes`: `projectId`, `names` |
 | `worktree list` | `worktrees`: `name`, `branch`, `ahead`, `dirty`, `running`, `path` |
 | `profiles` | `profiles`: `name`, `variables` (names only), `invalid` |
 | `trust` | `state`: `trusted`, `untrusted` or `absent` (no `.agent-sandbox/`). `diff` and `summary`: text, `null` unless untrusted. The exit code is 0 in every state |

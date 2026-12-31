@@ -1107,13 +1107,20 @@ protected.
   deny-list path is reached through a symlink because host tools follow it, while `Snapshot` still skips
   hashing/following the target. It does not descend into the top-level `.git`, and skips `node_modules` and `vendor`.
 - Record the findings in `~/.local/share/agent-sandbox/state/<project-id>/findings` (path and reason per line).
+  The agent chooses the names in it, so after a header line each field that is not plain printable text (newlines,
+  tabs, control and bidirectional characters, quotes, backslashes, invalid UTF-8) is written as a quoted Go string.
+  Files of earlier versions have no header and raw fields; every path that can be read from them, across lines and at
+  each tab, is checked against the disk. An entry that cannot be read becomes a finding for the findings file itself,
+  which stays until the user deletes that file.
   Findings are cumulative: recorded ones stay while their path exists, because a planted `.envrc` is overlaid
   read-only in the next sandbox and would no longer be reported, yet the host would still run it. The user clears
   them by deleting the paths or the state file.
 - Print a warning listing the paths and advising the user to inspect or delete them before `cd`-ing there,
   committing, or opening the project in an editor. If the state lock cannot be taken, the current findings are still
-  printed as a warning (never silently dropped).
-- With `--strict`, or `strict = true` in config, refuse to start while that state file lists paths that still exist.
+  printed as a warning (never silently dropped). Paths and reasons are escaped as in the state file, so a name cannot
+  add lines to the warning or send terminal escapes.
+- With `--strict`, or `strict = true` in config, refuse to start while that state file lists paths that still exist. A
+  path that cannot be looked up for another reason than not existing counts as existing.
 - A clean session replaces its own tree's baseline even when the project findings file records findings for another
   tree. Protected-file snapshots/comparisons and baseline updates happen under the project state lock; a clean
   session reloads the baseline under that lock and preserves a concurrent session's `Findings=true` marker instead
