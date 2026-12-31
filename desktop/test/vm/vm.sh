@@ -56,7 +56,7 @@ END
 
 get_image() {
   mkdir -p "$cache"
-  if ! echo "$sha256  $cache/$image" | sha256sum -c --status 2>/dev/null; then
+  if ! echo "$sha256  $cache/$image" | sha256sum -c --status >/dev/null 2>&1; then
     say "downloading $image"
     curl -fsSL --retry 3 -o "$cache/$image.part" "$url"
     echo "$sha256  $cache/$image.part" | sha256sum -c --quiet

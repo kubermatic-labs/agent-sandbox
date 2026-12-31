@@ -85,6 +85,8 @@ func newVM(t *testing.T, name string) *vm {
 		t.Fatalf("the app would not use the test's ssh: %v", err)
 	}
 
+	v.wait("the VM", func() bool { return v.bootID() != "" }) // the last test may have restarted it
+
 	v.app = backend.New(v.window)
 	v.window.app = v.app
 	if _, err := v.app.Connect(t.Context()); err != nil {
@@ -247,9 +249,6 @@ func (v *vm) connect() {
 		if kind := kindOf(err); err != nil && kind != host.Disconnected {
 			v.t.Fatalf("%q: %v", kind, err)
 		}
-		if err != nil {
-			v.t.Log(err)
-		}
 		return err == nil
 	})
 }
@@ -262,12 +261,20 @@ func kindOf(err error) host.Kind {
 	return host.KindOf(err)
 }
 
-func (v *vm) status() backend.HostStatus {
+// status asks again if the VM did not answer in time, as the app's window does.
+func (v *vm) status() (s backend.HostStatus) {
 	v.t.Helper()
-	s, err := v.app.Status(context.Background(), v.host)
-	if err != nil {
-		v.t.Fatal(err)
-	}
+	v.wait("the status", func() bool {
+		var err error
+		s, err = v.app.Status(context.Background(), v.host)
+		if err != nil && kindOf(err) != host.Disconnected {
+			v.t.Fatal(err)
+		}
+		if err != nil {
+			v.t.Log(err)
+		}
+		return err == nil
+	})
 	return s
 }
 

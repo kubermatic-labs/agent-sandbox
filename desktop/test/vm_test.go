@@ -204,6 +204,22 @@ func (v *vm) userState() string {
 	return v.root("loginctl show-user dev --property=State --value 2>/dev/null || true")
 }
 
+// loggedOut waits until all logins of dev have ended. Now and then systemd-logind
+// keeps a session whose processes and scope are gone, and the user with it. That
+// is a race in logind, so it is started again to notice.
+func (v *vm) loggedOut() {
+	v.t.Helper()
+	v.wait("the end of the logins", func() bool { return v.root("pgrep -u dev sshd-session || true") == "" })
+	time.Sleep(2 * time.Second)
+	kept := v.root(`for s in $(loginctl list-sessions --no-legend | awk '$3 == "dev" {print $1}'); do
+		[ "$(loginctl show-session $s --property=Class --value)" != user ] || loginctl show-session $s --property=Id --property=State --property=Scope
+	done`)
+	if kept != "" {
+		v.t.Logf("logind keeps a session that has ended:\n%s", kept)
+		v.root("systemctl restart systemd-logind")
+	}
+}
+
 // TestVMLogout ends all of the user's logins while a session runs.
 func TestVMLogout(t *testing.T) {
 	ctx := context.Background()
@@ -225,6 +241,7 @@ func TestVMLogout(t *testing.T) {
 			}
 			v.exit(b)
 			logout := time.Now()
+			v.loggedOut()
 
 			if !lingering {
 				// logind waits 10 seconds, then stops the user's service manager.
@@ -259,8 +276,11 @@ func TestVMLogout(t *testing.T) {
 // as if the power had failed.
 func TestVMRestart(t *testing.T) {
 	for name, restart := range map[string]func(*vm){
-		"reboot":     func(v *vm) { v.root("systemctl reboot --no-block") },
-		"power loss": func(v *vm) { v.qmp("system_reset", map[string]any{}) },
+		"reboot": func(v *vm) { _, _ = v.run("admin", "", "systemctl reboot") }, // which ends the login
+		"power loss": func(v *vm) {
+			v.root("sync") // the new project would be lost, too
+			v.qmp("system_reset", map[string]any{})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newVM(t, "vm")
