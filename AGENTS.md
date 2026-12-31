@@ -30,7 +30,9 @@ code.
   new users; put details in the manual, not there.
 - `cmd/agent-sandbox/main.go` is the CLI; `internal/app` wires the commands. `_init` (container PID 1), `_proxy`
   (allowlist proxy), `_session` (no-new-privileges shim), `_sessions` (session count for Apple container),
-  `_ready` (readiness probe, run as nobody by absolute path) and `_end-session` (ends a session's processes) are hidden subcommands, not user API.
+  `_ready` (readiness probe, run as nobody by absolute path), `_end-session` (ends a session's processes), `_remote`
+  (requests of the desktop app over SSH) and `_remote-session` (a session's process in tmux) are hidden subcommands,
+  not user API.
 
 ## Commands
 

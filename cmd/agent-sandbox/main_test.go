@@ -267,7 +267,7 @@ func TestManagementCommands(t *testing.T) {
 func TestHiddenInternalCommands(t *testing.T) {
 	code := 0
 	root := newRootCmd(&code, (&recorder{}).cmds())
-	for _, name := range []string{"_sessions", "_ready", "_session", "_end-session"} {
+	for _, name := range []string{"_sessions", "_ready", "_session", "_end-session", "_remote", "_remote-session"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil || cmd.Name() != name || !cmd.Hidden {
 			t.Errorf("%s: cmd=%v err=%v hidden=%v", name, cmd, err, cmd != nil && cmd.Hidden)
@@ -402,6 +402,8 @@ func TestSignalContextRouting(t *testing.T) {
 		{"_sessions"},
 		{"_ready"},
 		{"_end-session", "x"},
+		{"_remote", "x"},
+		{"_remote-session", "x"},
 		{"build"},
 		{"trust"},
 		{"status"},
@@ -811,7 +813,7 @@ func TestPromptSubcommandHelper(t *testing.T) {
 	c, root := helperPromptCheck(t)
 	cmds := commands{trust: func(context.Context, bool, io.Writer) error {
 		fmt.Fprintln(os.Stdout, "ready")
-		_, err := trust.PromptContext(c, root, "", os.Stdin, os.Stderr)
+		_, err := trust.PromptContext(context.Background(), c, root, "", os.Stdin, os.Stderr)
 		return err
 	}}
 	os.Exit(runWithSignals([]string{"trust"}, os.Stderr, cmds))

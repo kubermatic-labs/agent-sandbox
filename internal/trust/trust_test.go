@@ -1,10 +1,14 @@
 package trust
 
 import (
+	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, path, content string, mode os.FileMode) {
@@ -163,7 +167,7 @@ profile = "personal"
 
 	var out strings.Builder
 	for in, want := range map[string]bool{"y\n": true, "YES\n": true, "n\n": false, "\n": false, "": false, "sure\n": false} {
-		ok, err := Prompt(c, root, strings.NewReader(in), &out)
+		ok, err := Prompt(context.Background(), c, root, strings.NewReader(in), &out)
 		if err != nil || ok != want {
 			t.Errorf("answer %q: %v, %v; want %v", in, ok, err, want)
 		}
@@ -172,7 +176,7 @@ profile = "personal"
 		t.Errorf("prompt output:\n%s", out.String())
 	}
 	out.Reset()
-	if _, err := PromptContext(c, root, "  allow_case_insensitive_fs = true (global)\n", strings.NewReader("n\n"), &out); err != nil {
+	if _, err := PromptContext(context.Background(), c, root, "  allow_case_insensitive_fs = true (global)\n", strings.NewReader("n\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "allow_case_insensitive_fs = true (global)") {
@@ -186,5 +190,23 @@ func TestSummaryBadTOML(t *testing.T) {
 	c := evaluate(t, root, NewStore(t.TempDir(), "p-1"))
 	if s := c.Summary(); !strings.Contains(s, "does not parse") {
 		t.Errorf("summary = %q", s)
+	}
+}
+
+// Ending the command at the question must not wait for an answer, and one that
+// arrives at the same time does not approve anything.
+func TestPromptCancelled(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, DirName, "config.toml"), "strict = false\n", 0o644)
+	c := evaluate(t, root, NewStore(t.TempDir(), "p-1"))
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if ok, err := Prompt(ctx, c, root, pr, io.Discard); ok || !errors.Is(err, context.Canceled) {
+		t.Errorf("no answer: %v, %v", ok, err)
+	}
+	if ok, err := Prompt(ctx, c, root, strings.NewReader("y\n"), io.Discard); ok || !errors.Is(err, context.Canceled) {
+		t.Errorf("answered: %v, %v", ok, err)
 	}
 }

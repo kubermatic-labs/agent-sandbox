@@ -140,7 +140,9 @@ func TestEndSessionKillsAfterGrace(t *testing.T) {
 	f := newFakeProcs(t)
 	f.add(10, 0, 10, "S", "mine")
 	f.survives[10] = syscall.SIGHUP
-	if err := f.ender().end("mine"); err != nil {
+	e := f.ender()
+	e.killWait = time.Minute // a busy machine may take long to get to the kill
+	if err := e.end("mine"); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.got[10]; !slices.Equal(got, []syscall.Signal{syscall.SIGHUP, syscall.SIGKILL}) {

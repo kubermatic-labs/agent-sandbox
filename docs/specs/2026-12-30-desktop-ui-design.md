@@ -223,7 +223,7 @@ The other commands:
 | `status --all` works in any directory | It resolves the current project first, so it fails in `$HOME`. `prune --all-projects` already avoids this. |
 | `trust --json` | Reports `trusted`, `untrusted` or `absent`, plus diff and summary when untrusted. Never changes anything, and exits 0 for each state. |
 | SIGHUP cancels startup like SIGTERM | See below. |
-| `_remote` (hidden, phase 4) | Runs CLI commands and keeps sessions for an app connected over SSH (5.7). |
+| `_remote` (hidden, phase 4) | Runs CLI commands and keeps sessions for an app connected over SSH (5.7). `_remote-session` is the process of such a session. |
 
 **SIGHUP.** The main command turns SIGINT and SIGTERM into a clean cancellation during startup. SIGHUP is forwarded
 while a session runs, but otherwise keeps its default action and kills the CLI. Closing a terminal during startup can
@@ -357,16 +357,37 @@ request, and the app ignores everything before it.
 
 **Sessions keep running.** An agent must not stop because a laptop went to sleep.
 
-- `_remote` starts each session in tmux on the host, with its own socket in the CLI's runtime directory and its own
-  configuration, separate from the user's tmux. The tab attaches to it. The CLI runs inside, so its post-session scan
-  completes without the app.
+- `_remote` starts each session in tmux on the host, and the tab attaches to it. The CLI runs inside, so its
+  post-session scan completes without the app. tmux does not read the user's or the system's configuration.
+- Each session has a tmux server of its own, with its socket in the CLI's runtime directory. Sessions therefore cannot
+  affect each other, and each keeps the environment of the login that started it.
 - Losing the connection, closing the laptop and quitting the app only detach. After reconnecting, the app lists the
   running sessions and attaches again. Output beyond tmux's history is lost.
 - Closing a tab offers **Disconnect** (the default) and **End session**, which sends SIGTERM to the CLI as in 5.4.
+- The CLI records each session in its data directory: id, project, arguments, start and exit code. The session's process
+  holds a lock while it lives, so after a crash or a reboot the session counts as ended, with exit code -1. Records of
+  ended sessions are removed after 7 days, or earlier by the app.
+- The last screen of an ended session is shown after tmux is gone, because it holds the CLI's errors and scan warnings.
+  It is kept in the runtime directory with the record's lifetime, so it is also shown when the user comes back later.
 - systemd can stop a user's processes, including rootless podman, when the last login ends. Sessions therefore start in
-  the user's service manager instead of the SSH login, and the host needs lingering (`loginctl enable-linger`). The
-  setup page checks this. Without tmux or lingering, the app warns before each session that it ends with the
-  connection.
+  a scope of the user's service manager instead of the SSH login, and the host needs lingering (`loginctl
+  enable-linger`). The setup page checks this. Without tmux or lingering, the app warns before each session that it
+  ends with the connection.
+
+**The `_remote` request.** WORD is one JSON object: `version`, `marker`, `op`, `dir`, `args` and `id`. Unknown fields,
+versions and operations are refused, and so is every argument that does not have the fixed shape of its command. An
+invalid request ends with exit code 2 before the marker.
+
+| Operation | Does |
+|---|---|
+| `run` | One command of a fixed list that never asks: `version`, `status`, `worktree list`, `profiles` and `trust` with `--json`, `stop`, `logs`, `worktree rm`, `logout`, and `prune` as a dry run or with the ID of a plan. It reads no input, but ends when its input ends: `sshd` sends no signal to a command without a terminal. As in section 7, a query ends with its children, and a change finishes its step |
+| `task` | `build`, `init`, `trust` or `login` in the terminal; ends with the connection |
+| `start`, `attach` | A session in tmux. They exit with the session's exit code, or 0 after a detach |
+| `sessions`, `end`, `forget` | List the sessions, send SIGTERM to one's CLI, remove an ended one's record |
+| `dirs`, `check` | Directories for the folder dialog; the tmux version, the service manager and lingering |
+
+`task`, `start` and `attach` refuse to run without a terminal, so trust is never approved without one. A session starts a
+shell, or the config's `command`, or one of the agents in 5.1. On macOS `start` fails for now.
 
 **Refreshing.** Each host is polled on its own, so a slow host does not delay others. After a failure the interval
 grows from 5 seconds to one minute. The last data stays visible, marked as outdated, and actions are disabled while
@@ -388,10 +409,15 @@ does not get in the way, so a session holder in the CLI is not needed.
 - `claude` and `opencode` draw correctly, follow a resize and come back after a dropped connection. Both were tested up
   to their first screen, without signing in.
 - tmux must run with `-u`. Without it, a login that sets no locale shows `_` instead of non-ASCII characters.
-- tmux's own configuration turns the status line and the prefix keys off, and the mouse, focus events and RGB colours
-  on. `window-size latest` makes the size follow the client used last.
-- Sessions work when tmux is started with `systemd-run --user`. Stopping that unit ends the command in the sandbox.
-- `sessions` in `status --json` counts all processes in the sandbox, so the app takes its list of sessions from tmux.
+- tmux's own configuration turns the status line and all key bindings off, and the mouse, focus events and RGB colours
+  on. The wheel scrolls through tmux's history where the program does not use the mouse. `window-size latest` makes the
+  size follow the client used last.
+- Clipboard writes and tmux's passthrough of escape sequences are off. tmux before 3.3 cannot turn the second one off and
+  counts as missing.
+- Sessions work when tmux is started with `systemd-run --user --scope`. Stopping that unit ends the command in the
+  sandbox, and the scan runs.
+- `sessions` in `status --json` counts all processes in the sandbox, so the app takes its list of sessions from
+  `_remote`.
 
 Still open: a real network with delays, a login through PAM, what happens at the last logout with and without lingering,
 and a full session with a signed-in agent.
@@ -607,7 +633,7 @@ Still open in phase 3: the end-to-end checklist on Fedora and macOS, the decisio
 left open (2.2), signing, the logo, third-party license notices in the packages, and publishing.
 
 Phase 1 changes these parts of the main spec: 2.3 (commands), 2.5 (prune), 3.4 (`trust --json`), 4.2 and 4.3 (signals and
-ending a session). Its "single module" statement changes in phase 2. Phase 4 adds `_remote` to its list of hidden commands.
+ending a session). Its "single module" statement changes in phase 2. Phase 4 adds `_remote` (2.3, 4.2).
 
 ## 11. Decisions and open items
 

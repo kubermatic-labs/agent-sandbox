@@ -507,3 +507,23 @@ func TestMountsKeepOffVolumeWorktrees(t *testing.T) {
 		}
 	}
 }
+
+// The sockets and records of remote sessions (internal/remote) would let a
+// sandbox type into another session's terminal.
+func TestRemoteSessionDirsCannotBeMounted(t *testing.T) {
+	env := mountEnv(t)
+	for _, dir := range []string{filepath.Join(env.XDGRuntime, "agent-sandbox", "remote"), filepath.Join(env.DataDir, "remote")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := filepath.Join(dir, "abcd1234.sock")
+		writeFile(t, sock, "")
+		for _, src := range []string{dir, sock, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir))} {
+			for _, ro := range []bool{true, false} {
+				if _, err := resolveMount(Mount{Src: src, Dst: "/x", RO: ro}, env); err == nil {
+					t.Errorf("%s can be mounted (read-only %v)", src, ro)
+				}
+			}
+		}
+	}
+}
