@@ -134,8 +134,8 @@ func TestRemoteRunEndsWithItsInput(t *testing.T) {
 			t.Errorf("%s: the command was not ended", args)
 		}
 		alive := true
-		for range 20 { // init collects a child that ended
-			if alive = syscall.Kill(child, 0) == nil; !alive {
+		for range 20 {
+			if alive = running(child); !alive {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -147,6 +147,13 @@ func TestRemoteRunEndsWithItsInput(t *testing.T) {
 			_ = syscall.Kill(child, syscall.SIGKILL)
 		}
 	}
+}
+
+// running reports whether a process runs. In a container without an init, one
+// that has ended stays as a zombie.
+func running(pid int) bool {
+	stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return syscall.Kill(pid, 0) == nil && !strings.Contains(string(stat), ") Z ")
 }
 
 func TestRemoteRunHelper(t *testing.T) {
