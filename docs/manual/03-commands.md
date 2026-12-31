@@ -47,7 +47,8 @@ session began). The scan's waits are bounded.
 
 Closing the terminal, or sending SIGTERM to `agent-sandbox`, during a session also ends its command in the sandbox before
 the scan: the command, the processes in its terminal session and their children get SIGHUP, and SIGKILL after 5 seconds.
-Programs that detached themselves, such as a tmux server, keep running, as they do when a session ends normally. Under
+Programs that detached themselves, such as a tmux server, keep running, as they do when a session ends normally. One
+whose terminal session has no living leader may end too if the signal already killed the command. Under
 `nohup`, closing the terminal does not end the session.
 
 ## `init`

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -249,7 +250,9 @@ func TestScanWithWhitespaceInProjectPath(t *testing.T) {
 			}
 
 			r := e.run(e.root, "", "--", "sh", "-c", "echo evil > .envrc")
-			if envrc := filepath.Join(e.root, ".envrc"); r.code != 0 || !strings.Contains(r.stderr, envrc) {
+			// The warning escapes tabs and newlines in paths.
+			envrc := strings.Trim(strconv.Quote(filepath.Join(e.root, ".envrc")), `"`)
+			if r.code != 0 || !strings.Contains(r.stderr, envrc) {
 				t.Errorf("planted .envrc not reported: exit %d, stderr %q", r.code, r.stderr)
 			}
 		})

@@ -97,6 +97,45 @@ func TestEndSessionIgnoresForeignSessionID(t *testing.T) {
 	}
 }
 
+// The signal may have killed the command, but not a child that ignores it,
+// before _end-session runs.
+func TestEndSessionCommandAlreadyDead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sid    int
+		zombie bool
+	}{
+		"reaped":         {sid: 10},
+		"zombie":         {sid: 10, zombie: true},
+		"foreign leader": {sid: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeProcs(t)
+			f.add(1, 0, 1, "S", "")
+			if tc.zombie {
+				f.add(10, 0, 10, "Z", "mine")
+			}
+			f.add(11, 1, tc.sid, "S", "mine") // left behind
+			f.add(12, 11, tc.sid, "S", "")    // its child
+			f.add(14, 1, 14, "S", "mine")     // a daemon
+			f.add(15, 14, 14, "S", "mine")    // its child
+			f.add(16, 1, 14, "S", "mine")     // an orphan in the daemon's session
+			f.add(20, 0, 20, "S", "other")    // another session
+			f.add(21, 20, 20, "S", "mine")    // claims to be this one
+			f.add(22, 1, 0, "S", "other")     // left behind by another session
+			f.survives[11] = syscall.SIGHUP
+			if err := f.ender().end("mine"); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.signalled(); !slices.Equal(got, []int{11, 12}) {
+				t.Errorf("signalled %v", got)
+			}
+			if got := f.got[11]; !slices.Contains(got, syscall.SIGKILL) {
+				t.Errorf("signals %v", got)
+			}
+		})
+	}
+}
+
 func TestEndSessionKillsAfterGrace(t *testing.T) {
 	f := newFakeProcs(t)
 	f.add(10, 0, 10, "S", "mine")
