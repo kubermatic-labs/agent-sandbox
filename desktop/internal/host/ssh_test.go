@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -441,6 +442,16 @@ func TestUnusableCLI(t *testing.T) {
 func TestInstall(t *testing.T) {
 	ctx := context.Background()
 	h, _, r := served(t, "dash")
+	installed := filepath.Join(h.Dir, "home/.local/bin/agent-sandbox")
+	if runtime.GOOS != "linux" { // the host is this machine, and remote hosts are Linux only
+		if _, err := r.Install(ctx); err == nil || !strings.Contains(err.Error(), "There is no release for") {
+			t.Error(err)
+		}
+		if _, err := os.Stat(filepath.Dir(installed)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("left behind: %v", err)
+		}
+		return
+	}
 	// A release as goreleaser makes it.
 	release := filepath.Join(h.Dir, "release")
 	h.Set(t, "release/README.md", "")
@@ -464,7 +475,6 @@ f=agent-sandbox_0.9.0_linux_$arch.tar.gz; tar -czf $f README.md agent-sandbox
 	old := InstallScript
 	InstallScript = script
 	t.Cleanup(func() { InstallScript = old })
-	installed := filepath.Join(h.Dir, "home/.local/bin/agent-sandbox")
 
 	pack(`echo 'unknown command "_remote"' >&2; exit 1`)
 	if _, err := r.Install(ctx); err == nil || !strings.Contains(err.Error(), "0.9.0_linux") || !strings.Contains(err.Error(), "Nothing was changed") {
