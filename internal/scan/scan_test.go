@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"k8c.io/agent-sandbox/internal/hostfs"
 
@@ -155,6 +157,159 @@ func TestStateRoundTripAndMerge(t *testing.T) {
 	}
 	if err := Save(state, nil); err != nil {
 		t.Errorf("removing a missing state file: %v", err)
+	}
+}
+
+// oddNames are directory names an agent can create; NUL and "/" are the only
+// bytes a name cannot hold.
+var oddNames = []string{
+	"a\nb", "a\n", "\n", "a\n\nb", "a\tb", "a\rb", `a\b`, `a\nb`, `"a"`, "'a'", "`a`", " a ", "\xff\xfe", "a\ufffdb", "\x1b[2Jb",
+	"\u009b2Jb", "\u202eb", "\u2028b", "ü 世界", "# agent-sandbox findings v2",
+	// Forged entries, in the raw and in the escaped format.
+	"a\n\"b\"\tx", "a\t" + reasonNestedGit + "\n", "a\t" + reasonNestedGit + "\nb",
+}
+
+// Every name an agent can choose survives the findings file, and the finding
+// stays until its path is gone.
+func TestStateRoundTripsEveryName(t *testing.T) {
+	root := realTemp(t)
+	state := StatePath(realTemp(t), "p-1")
+	for _, name := range oddNames {
+		if err := os.MkdirAll(filepath.Join(root, name, ".git"), 0o755); err != nil {
+			t.Skipf("the filesystem refuses the name %q: %v", name, err)
+		}
+	}
+	found := Scan(Input{Root: root})
+	if len(found) != len(oddNames) {
+		t.Fatalf("scan found %d of %d: %q", len(found), len(oddNames), paths(found))
+	}
+	// Reasons hold paths too: "could not be scanned: open <path>: ...".
+	for i := range found {
+		found[i].Reason += ": " + found[i].Path
+	}
+	for range 2 {
+		if err := Save(state, found); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := Load(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(found, Merge(loaded, nil)); diff != "" {
+			t.Fatalf("round trip (-want +got):\n%s", diff)
+		}
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open := StillPresent(loaded); len(open) != 0 {
+		t.Errorf("findings left after their paths are gone: %q", open)
+	}
+}
+
+// Files of earlier versions hold raw paths. A finding in them is still found,
+// even where a newline or tab splits its path.
+func TestLoadUnescapedState(t *testing.T) {
+	for _, name := range oddNames {
+		root := realTemp(t)
+		state := filepath.Join(realTemp(t), "findings")
+		kept, odd, gone := filepath.Join(root, "kept"), filepath.Join(root, name, ".git"), filepath.Join(root, "gone")
+		if err := os.MkdirAll(odd, 0o755); err != nil {
+			t.Skipf("the filesystem refuses the name %q: %v", name, err)
+		}
+		mk(t, root, map[string]string{"kept": ""})
+		mk(t, filepath.Dir(state), map[string]string{
+			"findings": gone + "\told\n" + odd + "\t" + reasonNestedGit + "\n" + kept + "\tkept reason\n",
+		})
+		loaded, err := Load(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := StillPresent(loaded)
+		for _, want := range []Finding{{odd, reasonNestedGit}, {kept, "kept reason"}} {
+			if !slices.Contains(open, want) {
+				t.Errorf("%q: findings %q lack %q", name, open, want)
+			}
+		}
+		if len(open) != 2 {
+			t.Errorf("%q: findings = %q, want 2", name, open)
+		}
+	}
+}
+
+// An entry that cannot be read must keep --strict refusing until the user
+// deletes the findings file, also after later sessions rewrote it.
+func TestLoadUnreadableEntryStaysOpen(t *testing.T) {
+	const h = findingsHeader + "\n"
+	for name, content := range map[string]string{
+		"split path":       "/gone/a\nb/.git\treason\n",
+		"no reason":        "/gone/a\n",
+		"unknown version":  "# agent-sandbox findings v3\n",
+		"lost header":      "\"/gone/a\\nb\"\treason\n",
+		"bad quoting":      h + "\"/gone/a\treason\n",
+		"bad escape":       h + `"/gone/\q"` + "\treason\n",
+		"raw escape":       h + "/gone/\x1b\treason\n",
+		"extra tab":        h + "/gone/a\tb\treason\n",
+		"relative path":    h + "gone/a\treason\n",
+		"empty path":       h + "\treason\n",
+		"no tab":           h + "/gone/a\n",
+		"after good entry": h + "/gone/a\treason\n/gone/b",
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := filepath.Join(realTemp(t), "findings")
+			if err := os.WriteFile(state, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				loaded, err := Load(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				open := Merge(loaded, nil)
+				if len(open) != 1 || open[0].Path != state || !strings.Contains(open[0].Reason, "cannot be read") {
+					t.Fatalf("open findings = %q, want one for the findings file", open)
+				}
+				if err := Save(state, open); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// A path that cannot be looked up is not known to be gone.
+func TestStillPresentKeepsUncheckablePath(t *testing.T) {
+	root := realTemp(t)
+	mk(t, root, map[string]string{"file": ""})
+	long := Finding{Path: root + strings.Repeat("/"+strings.Repeat("d", 200), 25), Reason: "could not be scanned"}
+	got := StillPresent([]Finding{long, {Path: filepath.Join(root, "file", "x")}, {Path: filepath.Join(root, "gone")}})
+	if diff := cmp.Diff([]Finding{long}, got); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}
+
+// Names the agent chose cannot add lines to the warning or reach the terminal
+// with control or bidirectional characters.
+func TestWarningCannotBeSpoofed(t *testing.T) {
+	lines := strings.Count(Warning([]Finding{{"/p/a", "r"}}, "/s"), "\n")
+	for _, name := range oddNames {
+		p := "/p/" + name + "/.git"
+		w := Warning([]Finding{{p, "could not be scanned: open " + p}}, "/s")
+		if got := strings.Count(w, "\n"); got != lines {
+			t.Errorf("%q: %d lines, want %d:\n%s", name, got, lines, w)
+		}
+		if !utf8.ValidString(w) {
+			t.Errorf("%q: invalid UTF-8 in %q", name, w)
+		}
+		for _, r := range w {
+			if r != '\n' && !unicode.IsPrint(r) {
+				t.Errorf("%q: warning has %U", name, r)
+			}
+		}
 	}
 }
 

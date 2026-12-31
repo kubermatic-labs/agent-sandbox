@@ -5,7 +5,6 @@
 package scan
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"k8c.io/agent-sandbox/internal/fspath"
 	"k8c.io/agent-sandbox/internal/hostfs"
@@ -323,32 +323,25 @@ func StatePath(dataDir, projectID string) string {
 	return filepath.Join(StatesDir(dataDir), projectID, "findings")
 }
 
-// Load reads recorded findings; a missing file has none.
+// Load reads recorded findings; a missing file has none. Entries it cannot
+// read are reported as a finding for the file itself, never dropped.
 func Load(path string) ([]Finding, error) {
-	f, err := os.Open(path)
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	var out []Finding
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		p, reason, _ := strings.Cut(sc.Text(), "\t")
-		if p != "" {
-			out = append(out, Finding{Path: p, Reason: reason})
-		}
-	}
-	return out, sc.Err()
+	return parseFindings(path, string(b)), nil
 }
 
-// StillPresent keeps the findings whose path still exists.
+// StillPresent keeps the findings whose path still exists. A path that cannot
+// be looked up (too long, or below an unreadable directory) counts as present.
 func StillPresent(fs []Finding) []Finding {
 	var out []Finding
 	for _, f := range fs {
-		if _, err := os.Lstat(f.Path); err == nil {
+		if _, err := os.Lstat(f.Path); !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			out = append(out, f)
 		}
 	}
@@ -387,23 +380,20 @@ func Save(path string, fs []Finding) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	var b strings.Builder
-	for _, f := range fs {
-		fmt.Fprintf(&b, "%s\t%s\n", f.Path, f.Reason)
-	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+	if err := os.WriteFile(tmp, []byte(formatFindings(fs)), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
 }
 
-// Warning renders findings for the terminal.
+// Warning renders findings for the terminal. Paths and reasons are escaped: a
+// name the agent chose must not add lines, hide text or send terminal escapes.
 func Warning(fs []Finding, statePath string) string {
 	var b strings.Builder
 	b.WriteString("agent-sandbox: WARNING: the sandbox left files the host may run. Inspect or delete them before cd-ing there, committing, or opening the project in an editor:\n")
 	for _, f := range fs {
-		fmt.Fprintf(&b, "  %s\n      %s\n", f.Path, f.Reason)
+		fmt.Fprintf(&b, "  %s\n      %s\n", escapeField(f.Path), escapeField(f.Reason))
 	}
 	fmt.Fprintf(&b, "Once reviewed, fix or delete the paths. Deleting %s clears the findings and accepts the current protected-file state; other findings may reappear while their path exists. With --strict, agent-sandbox refuses to start while findings remain.\n", statePath)
 	return b.String()

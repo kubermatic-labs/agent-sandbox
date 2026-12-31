@@ -77,6 +77,11 @@ After every session agent-sandbox walks the mounted tree on the host (without fo
 because a planted `.envrc` would be overlaid read-only in the next sandbox and no longer reported, yet the host would
 still run it.
 
+A path with unusual characters (newlines, control characters, quotes, backslashes, invalid UTF-8) is shown and recorded
+in double quotes with escapes such as `\n`. In bash or zsh, pass it to a command as `$'...'` with the same escapes,
+after replacing `\"` with `"` and `'` with `\'`. If the findings file itself is reported, it has an entry that
+agent-sandbox cannot read: look for the paths in it, then delete it.
+
 What to do: inspect or delete the reported paths **before** `cd`-ing there, committing or opening an editor. Then
 delete the findings file (or the paths) to clear them.
 

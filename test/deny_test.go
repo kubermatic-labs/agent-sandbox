@@ -191,6 +191,28 @@ func TestScanReportsNestedGitAndStrictRefuses(t *testing.T) {
 	}
 }
 
+// The findings file is line-based and the agent chooses the names in it: a
+// newline must not split a finding, or --strict would lose it.
+func TestStrictRefusesNestedGitUnderNewlineName(t *testing.T) {
+	e := newProject(t, openNetwork)
+	r := e.run(e.root, "", "--", "sh", "-c", `d=$(printf 'a\nb\033[2J'); mkdir -p "$d/.git" && echo x > "$d/.git/config"`)
+	shown := filepath.Join(e.root, `a\nb\x1b[2J`, ".git")
+	if r.code != 0 || !strings.Contains(r.stderr, "WARNING") || !strings.Contains(r.stderr, `"`+shown+`"`) || strings.Contains(r.stderr, "\x1b[2J") {
+		t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+	}
+	r = e.run(e.root, "", "--strict", "--", "true")
+	if r.code != 1 || !strings.Contains(r.stderr, "refusing to start") || !strings.Contains(r.stderr, shown) {
+		t.Errorf("--strict with an open finding: exit %d, stderr %q", r.code, r.stderr)
+	}
+
+	if err := os.RemoveAll(filepath.Join(e.root, "a\nb\x1b[2J")); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.run(e.root, "", "--strict", "--", "true"); r.code != 0 {
+		t.Errorf("--strict after cleanup: exit %d, stderr %q", r.code, r.stderr)
+	}
+}
+
 func TestScanReportsPlantedDenyPath(t *testing.T) {
 	e := newProject(t, openNetwork)
 	r := e.run(e.root, "", "--", "sh", "-c", "echo 'export PATH=/tmp/evil:$PATH' > .envrc")
