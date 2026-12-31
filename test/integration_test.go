@@ -32,10 +32,17 @@ type sandboxEnv struct {
 
 func newProject(t *testing.T, globalConfig string) *sandboxEnv {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	return newProjectNamed(t, globalConfig, "")
+}
+
+// newProjectNamed is newProject with the project in a directory called name.
+func newProjectNamed(t *testing.T, globalConfig, name string) *sandboxEnv {
+	t.Helper()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := filepath.Join(tmp, name)
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}

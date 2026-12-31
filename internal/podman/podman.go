@@ -465,13 +465,27 @@ func (c Client) ImageTags(ctx context.Context, id string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
-// MountDestinations returns the container paths of a container's mounts.
+// MountDestinations returns the container paths of a container's mounts. It
+// reads JSON because a path may contain any whitespace, newlines included, and
+// a path cut in pieces could hide a finding of the post-session scan (spec 7).
 func (c Client) MountDestinations(ctx context.Context, nameOrID string) ([]string, error) {
-	out, err := c.R.Output(ctx, "container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}", nameOrID)
+	out, err := c.R.Output(ctx, "container", "inspect", "--format", "{{json .Mounts}}", nameOrID)
 	if err != nil {
 		return nil, err
 	}
-	return strings.Fields(string(out)), nil
+	var ms []struct {
+		Destination string `json:"Destination"`
+	}
+	if err := json.Unmarshal(out, &ms); err != nil {
+		return nil, fmt.Errorf("parsing podman container inspect output: %w", err)
+	}
+	var dsts []string
+	for _, m := range ms {
+		if m.Destination != "" {
+			dsts = append(dsts, m.Destination)
+		}
+	}
+	return dsts, nil
 }
 
 // Logs implements engine.Engine.
