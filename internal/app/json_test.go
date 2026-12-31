@@ -125,7 +125,7 @@ func TestStatusJSON(t *testing.T) {
 // With nothing to list, every list is [] and volumes appears only with --all.
 func TestStatusJSONEmpty(t *testing.T) {
 	for all, want := range map[bool]string{
-		false: `{"version":1,"sandboxes":[],"findings":[]}`,
+		false: `{"version":1,"projectId":"p-1","projectRoot":"/p","sandboxes":[],"findings":[]}`,
 		true:  `{"version":1,"sandboxes":[],"volumes":[],"findings":[]}`,
 	} {
 		f := &podmantest.Fake{Handler: func([]string) podmantest.Result { return podmantest.Result{Out: "[]"} }}

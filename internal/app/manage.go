@@ -129,7 +129,11 @@ func (e *env) status(ctx context.Context, o StatusOptions, out io.Writer) error 
 		if err != nil {
 			return err
 		}
-		return writeJSON(out, statusJSON{Version: jsonVersion, Sandboxes: sandboxes, Volumes: volumes, Findings: findings})
+		doc := statusJSON{Version: jsonVersion, Sandboxes: sandboxes, Volumes: volumes, Findings: findings}
+		if !o.All {
+			doc.ProjectID, doc.ProjectRoot = e.proj.ID, e.proj.Root
+		}
+		return writeJSON(out, doc)
 	}
 	return e.printStatus(out, sandboxes, volumes)
 }
