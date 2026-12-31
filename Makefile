@@ -91,6 +91,11 @@ desktop-test: ## Run the desktop app's unit tests.
 	(cd desktop && go test ./internal/...)
 	(cd desktop/frontend && npm ci --ignore-scripts && npm test)
 
+# The variables are described in the script. It needs podman; without KVM it takes about half an hour.
+.PHONY: desktop-vm-test
+desktop-vm-test: build ## Test the desktop app's remote hosts with a Linux VM.
+	desktop/test/vm/vm.sh test
+
 .PHONY: desktop-lint
 desktop-lint: ## Lint the desktop app.
 	(cd desktop && go vet ./... && go vet -tags integration ./test)
