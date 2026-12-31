@@ -45,7 +45,7 @@ func (r *recorder) output() string {
 
 func (r *recorder) start(t *testing.T, script string) string {
 	t.Helper()
-	id, err := r.m.Start(exec.Command("sh", "-c", script), 80, 24)
+	id, err := r.m.Start(exec.Command("sh", "-c", script), Options{Cols: 80, Rows: 24})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +142,8 @@ func TestCloseAll(t *testing.T) {
 			t.Errorf("exit %d", code)
 		}
 	}
-	if _, err := r.m.Start(exec.Command("true"), 80, 24); err == nil || r.m.Open() != 0 {
-		t.Errorf("started a terminal while closing: %v, %d open", err, r.m.Open())
+	if _, err := r.m.Start(exec.Command("true"), Options{Cols: 80, Rows: 24}); err == nil || r.m.Busy() != 0 {
+		t.Errorf("started a terminal while closing: %v, %d open", err, r.m.Busy())
 	}
 }
 
@@ -183,3 +183,40 @@ func (b blockingHandler) Output(string, []byte) {
 }
 
 func (blockingHandler) Exited(string, int) {}
+
+// Startup files on a remote host may print anything before the command does.
+func TestOutputStartsAfterTheMarker(t *testing.T) {
+	for name, tt := range map[string]struct{ script, want string }{
+		"noise":           {"echo welcome; printf 'no newline'; echo MARK; echo real; echo MARK", "real\r\nMARK\r\n"},
+		"in pieces":       {"printf MA; sleep 0.2; printf RK; sleep 0.2; echo; echo real", "real\r\n"},
+		"much noise":      {"head -c 300000 /dev/zero | tr '\\0' x; echo; echo MARK; echo real", "real\r\n"},
+		"never":           {"echo command not found; exit 127", "command not found\r\n"},
+		"nothing follows": {"echo MARK", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRecorder()
+			if _, err := r.m.Start(exec.Command("sh", "-c", tt.script), Options{Cols: 80, Rows: 24, After: "MARK"}); err != nil {
+				t.Fatal(err)
+			}
+			r.waitExit(t)
+			if got := r.output(); got != tt.want {
+				t.Errorf("%q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQuittingDoesNotWaitForDetached(t *testing.T) {
+	r := newRecorder()
+	if _, err := r.m.Start(exec.Command("sh", "-c", `trap "" TERM; echo ready; sleep 3`), Options{Cols: 80, Rows: 24, Detached: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, "ready")
+	if r.m.Busy() != 0 {
+		t.Error("counted as busy")
+	}
+	begin := time.Now()
+	if err := r.m.CloseAll(context.Background()); err != nil || time.Since(begin) > time.Second {
+		t.Errorf("%v after %s", err, time.Since(begin))
+	}
+}

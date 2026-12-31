@@ -1,15 +1,20 @@
 import {
-  Button, ConfirmDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Field, Input,
+  Alert, Button, ConfirmDialog, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, EmptyState, Field, Input,
   PageHeader, Skeleton, StatusBadge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@kubermatic/ui-kit';
 import { useRef, useState } from 'react';
 
-import { logout, type Profile, type Task } from './api';
-import { Choice, CommandError, useAction } from './common';
+import { logout, type HostRef, type Profile, type Task } from './api';
+import { Choice, CommandError, HostChoice, useAction } from './common';
 import { NAME } from './NewSession';
-import { visible } from './text';
+import { on, visible } from './text';
 
 interface Props {
+  host: HostRef;
+  hosts: HostRef[];
+  onHost: (host: HostRef) => void;
+  /** The host cannot be reached, so nothing can be done. */
+  disabled: boolean;
   profiles?: Profile[];
   error?: string;
   reload: () => Promise<void>;
@@ -17,19 +22,27 @@ interface Props {
 }
 
 /** Credential profiles: names only. Values are typed into the CLI's own hidden prompt (desktop spec 6.3). */
-export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
+export function ProfilesPage({ host, hosts, onHost, disabled, profiles, error, reload, onTask }: Props) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Profile>();
   const removal = useAction();
-  const add = <Button onClick={() => setAdding(true)}>Log in</Button>;
+  const keychain = host.name ? `the keychain of ${visible(host.name)}` : 'your keychain';
+  const add = <Button disabled={disabled} onClick={() => setAdding(true)}>Log in</Button>;
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Credentials"
-        description="Profiles in your keychain. A session gets the variables of the profile it uses. Values are never shown here."
+        description={`Profiles in ${keychain}. A session gets the variables of the profile it uses. Values are never shown here.`}
         actions={add}
       />
+      <HostChoice host={host} hosts={hosts} onHost={onHost} />
       <CommandError title="The profiles could not be read" error={error} />
+      {host.name && (
+        <Alert tone="info" title="A server often has no keychain">
+          Without a desktop session, {visible(host.name)} may have no keychain that agent-sandbox can use. Put the variables into secrets.env in the
+          configuration folder of agent-sandbox there instead, which is normally ~/.config/agent-sandbox. Profiles of this computer are never copied.
+        </Alert>
+      )}
       <CommandError title="The profile could not be removed" error={removal.error} />
       {!profiles && !error && <Skeleton className="h-32 w-full" />}
       {profiles && !profiles.length && <EmptyState title="No profiles yet" description="Log in to give an agent its key or token." action={add} />}
@@ -49,10 +62,10 @@ export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
                 <TableCell>{p.invalid ? <StatusBadge tone="error">Unreadable</StatusBadge> : visible(p.variables.join(', '))}</TableCell>
                 <TableCell>
                   <div className="flex justify-end gap-2">
-                    <Button size="sm" variant="outline" onClick={() => onTask({ kind: 'login', root: '', profile: p.name, preset: '' })}>
+                    <Button size="sm" variant="outline" disabled={disabled} onClick={() => onTask({ kind: 'login', root: '', profile: p.name, preset: '' })}>
                       Replace
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setRemoving(p)}>
+                    <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setRemoving(p)}>
                       Log out
                     </Button>
                   </div>
@@ -64,6 +77,7 @@ export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
       )}
       {adding && (
         <Login
+          keychain={keychain}
           onClose={() => setAdding(false)}
           onTask={(task) => {
             setAdding(false);
@@ -76,13 +90,13 @@ export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
         onOpenChange={(open) => !open && !removal.busy && setRemoving(undefined)}
         onConfirm={() =>
           removing &&
-          void removal.run(() => logout(removing.name)).then(async () => {
+          void removal.run(() => logout(host.id, removing.name)).then(async () => {
             await reload();
             setRemoving(undefined);
           })
         }
-        title={`Log out of ${visible(removing?.name ?? '')}?`}
-        description="Its variables are removed from your keychain. To use them again, you have to enter them again. Running sessions keep theirs."
+        title={`Log out of ${visible(removing?.name ?? '')}${on(host)}?`}
+        description={`Its variables are removed from ${keychain}. To use them again, you have to enter them again. Running sessions keep theirs.`}
         confirmLabel="Log out"
         tone="destructive"
         busy={removal.busy}
@@ -91,7 +105,7 @@ export function ProfilesPage({ profiles, error, reload, onTask }: Props) {
   );
 }
 
-function Login({ onClose, onTask }: { onClose: () => void; onTask: (task: Task) => void }) {
+function Login({ keychain, onClose, onTask }: { keychain: string; onClose: () => void; onTask: (task: Task) => void }) {
   const [name, setName] = useState('');
   const [preset, setPreset] = useState('');
   const first = useRef<HTMLInputElement>(null);
@@ -107,7 +121,7 @@ function Login({ onClose, onTask }: { onClose: () => void; onTask: (task: Task) 
         >
           <DialogHeader>
             <DialogTitle>Log in</DialogTitle>
-            <DialogDescription>You enter the values in a terminal tab, which hides them. They go straight to your keychain.</DialogDescription>
+            <DialogDescription>You enter the values in a terminal tab, which hides them. They go straight to {keychain}.</DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-4 py-4">
             <Choice

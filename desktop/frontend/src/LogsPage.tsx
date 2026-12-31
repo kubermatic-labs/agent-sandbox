@@ -1,18 +1,18 @@
 import { Button, CodeBlock, DetailPage } from '@kubermatic/ui-kit';
 import { useCallback } from 'react';
 
-import { logs } from './api';
+import { logs, type HostRef } from './api';
 import { CommandError, useLoad } from './common';
-import { folderName, visible } from './text';
+import { folderName, on, visible } from './text';
 
 /** A sandbox's log: network rules, denied connections and why it stopped. */
-export function LogsPage({ root, name, onBack }: { root: string; name: string; onBack: () => void }) {
-  const { data, error, reload } = useLoad(useCallback(() => logs(root, name), [root, name]));
+export function LogsPage({ host, root, name, onBack }: { host: HostRef; root: string; name: string; onBack: () => void }) {
+  const { data, error, reload } = useLoad(useCallback(() => logs(host.id, root, name), [host.id, root, name]));
   return (
     <DetailPage
       back={{ label: 'Sandboxes', onClick: onBack }}
       title={`Log of ${visible(name)}`}
-      description={`${visible(folderName(root))}: network rules, denied connections and why the sandbox stopped. The last 2000 lines.`}
+      description={`${visible(folderName(root))}${on(host)}: network rules, denied connections and why the sandbox stopped. The last 2000 lines.`}
       actions={
         <Button variant="outline" onClick={() => void reload()}>
           Refresh

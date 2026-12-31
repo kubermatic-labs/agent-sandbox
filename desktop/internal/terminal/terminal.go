@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,20 @@ const (
 	maxChunk   = 64 << 10  // in one Output call
 )
 
+// maxHeld bounds the output kept while waiting for Options.After.
+const maxHeld = 64 << 10
+
+// Options are a new terminal's options.
+type Options struct {
+	Cols, Rows uint16
+	// After is the text of the line the output starts after, "" for none. If
+	// it never comes, the output before it is passed on at the end.
+	After string
+	// Detached means that closing the terminal ends nothing that matters, so
+	// quitting the app neither asks about it nor waits for it.
+	Detached bool
+}
+
 // Handler receives a terminal's output and its end. Its methods are called
 // from one goroutine per terminal, Exited last.
 type Handler interface {
@@ -42,9 +57,13 @@ type Manager struct {
 }
 
 type term struct {
-	cmd  *exec.Cmd
-	tty  *os.File
-	done chan struct{}
+	cmd      *exec.Cmd
+	tty      *os.File
+	detached bool
+	done     chan struct{}
+
+	after string // Options.After until it was seen; only read uses these two
+	held  []byte
 
 	mu      sync.Mutex
 	changed *sync.Cond // any of the fields below
@@ -62,19 +81,19 @@ func NewManager(h Handler) *Manager {
 }
 
 // Start runs cmd in a new PTY and returns the terminal's ID.
-func (m *Manager) Start(cmd *exec.Cmd, cols, rows uint16) (string, error) {
+func (m *Manager) Start(cmd *exec.Cmd, o Options) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return "", errors.New("the app is closing")
 	}
-	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
+	tty, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: o.Cols, Rows: o.Rows})
 	if err != nil {
 		return "", err
 	}
 	m.next++
 	id := strconv.Itoa(m.next)
-	t := &term{cmd: cmd, tty: tty, done: make(chan struct{})}
+	t := &term{cmd: cmd, tty: tty, detached: o.Detached, after: o.After, done: make(chan struct{})}
 	t.changed = sync.NewCond(&t.mu)
 	m.terms[id] = t
 	go t.read()
@@ -89,9 +108,10 @@ func (t *term) read() {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := t.tty.Read(buf)
+		data := t.skip(buf[:n], err != nil)
 		t.mu.Lock()
 		if !t.discard {
-			t.pending = append(t.pending, buf[:n]...)
+			t.pending = append(t.pending, data...)
 		}
 		t.eof = err != nil // EIO on Linux, EOF on macOS
 		t.changed.Broadcast()
@@ -109,6 +129,27 @@ func (t *term) read() {
 		t.code = 128 + int(ws.Signal())
 	}
 	close(t.done)
+}
+
+// skip returns what of data to pass on: nothing until the line with t.after.
+func (t *term) skip(data []byte, end bool) []byte {
+	if t.after == "" {
+		return data
+	}
+	t.held = append(t.held, data...)
+	if i := bytes.Index(t.held, []byte(t.after)); i >= 0 {
+		if j := bytes.IndexByte(t.held[i:], '\n'); j >= 0 {
+			data, t.held, t.after = t.held[i+j+1:], nil, ""
+			return data
+		}
+	}
+	if end {
+		return t.held
+	}
+	if n := len(t.held) - maxHeld; n > 0 {
+		t.held = append(t.held[:0], t.held[n:]...)
+	}
+	return nil
 }
 
 // next returns the next piece of output, or nil at the end.
@@ -206,15 +247,21 @@ func (t *term) close(discard bool) {
 	_ = t.cmd.Process.Signal(syscall.SIGTERM)
 }
 
-// Open returns the number of open terminals.
-func (m *Manager) Open() int {
+// Busy returns the number of open terminals that are not detached.
+func (m *Manager) Busy() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.terms)
+	n := 0
+	for _, t := range m.terms {
+		if !t.detached {
+			n++
+		}
+	}
+	return n
 }
 
 // CloseAll closes every terminal, refuses new ones and waits until all
-// commands have exited or ctx ends. It drops their remaining output: while the
+// commands have exited, except for detached ones, or ctx ends. It drops their remaining output: while the
 // app quits, its window takes no more events and a Handler call may block.
 func (m *Manager) CloseAll(ctx context.Context) error {
 	m.mu.Lock()
@@ -228,6 +275,9 @@ func (m *Manager) CloseAll(ctx context.Context) error {
 		t.close(true)
 	}
 	for _, t := range open {
+		if t.detached {
+			continue
+		}
 		select {
 		case <-t.done:
 		case <-ctx.Done():

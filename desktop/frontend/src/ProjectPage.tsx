@@ -4,11 +4,13 @@ import {
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { projectFindings, removeWorktree, trustState, worktrees, type Overview, type Sandbox, type Task, type Worktree } from './api';
+import { projectFindings, removeWorktree, trustState, worktrees, type HostRef, type Overview, type Sandbox, type Task, type Worktree } from './api';
 import { CancelAction, CommandError, FindingsAlert, useAction, useLoad } from './common';
 import { Outdated } from './SandboxList';
+import type { SessionActions } from './SessionTable';
+import { SessionTable } from './SessionTable';
 import { SandboxTable } from './SandboxTable';
-import { folderName, visible } from './text';
+import { folderName, on, visible } from './text';
 
 const TRUST: Record<string, { tone: StatusTone; label: string; text: string }> = {
   trusted: { tone: 'success', label: 'Approved', text: 'Sandboxes use the approved configuration in .agent-sandbox.' },
@@ -21,6 +23,10 @@ const TRUST: Record<string, { tone: StatusTone; label: string; text: string }> =
 };
 
 interface Props {
+  host: HostRef;
+  /** The host cannot be reached, so nothing can be done. */
+  disabled: boolean;
+  sessions: SessionActions;
   root: string;
   status?: Overview;
   statusError?: string;
@@ -29,18 +35,18 @@ interface Props {
   generation: number;
   refresh: () => Promise<unknown>;
   onBack: () => void;
-  onSession: (root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => void;
-  onLogs: (sandbox: Sandbox) => void;
-  onTask: (task: Task) => void;
+  onSession: (host: HostRef, root: string, sandbox?: Pick<Sandbox, 'name' | 'gitMode'>) => void;
+  onLogs: (host: HostRef, sandbox: Sandbox) => void;
+  onTask: (host: HostRef, task: Task) => void;
   /** With a project, or without one for all whose folder is gone. */
-  onCleanup: (root?: string) => void;
+  onCleanup: (host: HostRef, root?: string) => void;
 }
 
-export function ProjectPage({ root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onLogs, onTask, onCleanup }: Props) {
+export function ProjectPage({ host, disabled, sessions, root, status, statusError, updatedAt, generation, refresh, onBack, onSession, onLogs, onTask, onCleanup }: Props) {
   const missing = status?.projects.find((p) => p.root === root)?.missing ?? false;
-  const trust = useLoad(useCallback(async () => (missing ? undefined : trustState(root)), [root, missing]));
-  const trees = useLoad(useCallback(async () => (missing ? [] : worktrees(root)), [root, missing]));
-  const scanned = useLoad(useCallback(async () => (missing ? [] : projectFindings(root)), [root, missing]));
+  const trust = useLoad(useCallback(async () => (missing ? undefined : trustState(host.id, root)), [host.id, root, missing]));
+  const trees = useLoad(useCallback(async () => (missing ? [] : worktrees(host.id, root)), [host.id, root, missing]));
+  const scanned = useLoad(useCallback(async () => (missing ? [] : projectFindings(host.id, root)), [host.id, root, missing]));
   const [removing, setRemoving] = useState<Worktree>();
   const [branch, setBranch] = useState(false);
   const removal = useAction();
@@ -48,12 +54,13 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
   const reloads = useRef([trust.reload, trees.reload, scanned.reload]);
   reloads.current = [trust.reload, trees.reload, scanned.reload];
   const reload = () => void Promise.all(reloads.current.map((f) => f()));
-  const seen = useRef(generation);
+  const state = `${generation} ${disabled}`;
+  const seen = useRef(state);
   useEffect(() => {
-    if (seen.current === generation) return; // useLoad loads the first time
-    seen.current = generation;
-    reload();
-  }, [generation]);
+    if (seen.current === state) return; // useLoad loads the first time
+    seen.current = state;
+    if (!disabled) reload(); // also when the host is back
+  }, [state, disabled]);
 
   const sandboxes = status?.sandboxes.filter((s) => s.projectRoot === root) ?? [];
   const known = trust.data ? TRUST[trust.data] : undefined;
@@ -66,23 +73,25 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
     <DetailPage
       back={{ label: 'Sandboxes', onClick: onBack }}
       title={visible(folderName(root))}
-      description={visible(root)}
+      description={visible(root) + on(host)}
       status={missing ? <StatusBadge tone="neutral">Folder deleted</StatusBadge> : undefined}
       actions={
         missing ? (
-          <Button onClick={() => onCleanup()}>Clean up</Button>
+          <Button disabled={disabled} onClick={() => onCleanup(host)}>Clean up</Button>
         ) : (
           <div className="flex gap-2">
-            <Button variant="outline" onClick={reload}>
+            <Button variant="outline" disabled={disabled} onClick={reload}>
               Refresh
             </Button>
-            <Button variant="outline" onClick={() => onTask({ kind: 'build', root })}>
+            <Button variant="outline" disabled={disabled} onClick={() => onTask(host, { kind: 'build', root })}>
               Build images
             </Button>
-            <Button variant="outline" onClick={() => onCleanup(root)}>
+            <Button variant="outline" disabled={disabled} onClick={() => onCleanup(host, root)}>
               Clean up
             </Button>
-            <Button onClick={() => onSession(root)}>New session</Button>
+            <Button disabled={disabled} onClick={() => onSession(host, root)}>
+              New session
+            </Button>
           </div>
         )
       }
@@ -90,18 +99,18 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
       <div className="flex flex-col gap-4">
         {statusError && status && <Outdated error={statusError} updatedAt={updatedAt} />}
         <CommandError title="The findings could not be read" error={scanned.error} />
-        <FindingsAlert findings={missing ? (status?.findings.filter((f) => f.projectRoot === root) ?? []) : (scanned.data ?? [])} />
+        <FindingsAlert host={host} findings={missing ? (status?.findings.filter((f) => f.projectRoot === root) ?? []) : (scanned.data ?? [])} />
         {missing && <p>The project's folder is gone, so only cleaning up what it left behind is possible.</p>}
         {!missing && (
           <Section
             title="Configuration"
             actions={
               trust.data === 'absent' ? (
-                <Button size="sm" variant="outline" onClick={() => onTask({ kind: 'init', root })}>
+                <Button size="sm" variant="outline" disabled={disabled} onClick={() => onTask(host, { kind: 'init', root })}>
                   Create configuration
                 </Button>
               ) : trust.data === 'untrusted' ? (
-                <Button size="sm" onClick={() => onTask({ kind: 'trust', root })}>
+                <Button size="sm" disabled={disabled} onClick={() => onTask(host, { kind: 'trust', root })}>
                   Review in terminal
                 </Button>
               ) : undefined
@@ -119,9 +128,19 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
             {!known && !trust.error && <p role="status">Checking…</p>}
           </Section>
         )}
+        <SessionTable host={host} disabled={disabled} sessions={status?.sessions.filter((s) => s.root === root) ?? []} actions={sessions} />
         <Section title="Sandboxes">
           {sandboxes.length ? (
-            <SandboxTable label="Sandboxes" sandboxes={sandboxes} missing={missing} refresh={refresh} onSession={(s) => onSession(root, s)} onLogs={onLogs} />
+            <SandboxTable
+              host={host}
+              disabled={disabled}
+              label="Sandboxes"
+              sandboxes={sandboxes}
+              missing={missing}
+              refresh={refresh}
+              onSession={(s) => onSession(host, root, s)}
+              onLogs={(s) => onLogs(host, s)}
+            />
           ) : (
             <p className="text-muted-foreground text-sm">No sandboxes.</p>
           )}
@@ -164,12 +183,13 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
                       </TableCell>
                       <TableCell>
                         <div className="flex justify-end gap-2">
-                          <Button size="sm" variant="outline" onClick={() => onSession(root, { name: w.name, gitMode: 'worktree' })}>
+                          <Button size="sm" variant="outline" disabled={disabled} onClick={() => onSession(host, root, { name: w.name, gitMode: 'worktree' })}>
                             Open session
                           </Button>
                           <Button
                             size="sm"
                             variant="ghost"
+                            disabled={disabled}
                             onClick={() => {
                               setBranch(false);
                               setRemoving(w);
@@ -194,12 +214,12 @@ export function ProjectPage({ root, status, statusError, updatedAt, generation, 
         onOpenChange={(open) => !open && !removal.busy && setRemoving(undefined)}
         onConfirm={() =>
           removing &&
-          void removal.run(() => removeWorktree(root, removing.name, discards, branch)).then(async () => {
+          void removal.run(() => removeWorktree(host.id, root, removing.name, discards, branch)).then(async () => {
             await Promise.all([refresh(), trees.reload()]);
             setRemoving(undefined);
           })
         }
-        title={`Remove worktree ${visible(removing?.name ?? '')}?`}
+        title={`Remove worktree ${visible(removing?.name ?? '')}${on(host)}?`}
         description={
           <>
             {discards && 'Its uncommitted changes are lost. '}

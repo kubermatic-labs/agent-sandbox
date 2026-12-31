@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"runtime"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"k8c.io/agent-sandbox/desktop/internal/cli"
+	"k8c.io/agent-sandbox/desktop/internal/host"
 	"k8c.io/agent-sandbox/desktop/internal/overview"
 	"k8c.io/agent-sandbox/desktop/internal/setup"
 	"k8c.io/agent-sandbox/desktop/internal/store"
@@ -23,8 +23,8 @@ import (
 // containerReleases is where Apple publishes container.
 const containerReleases = "https://github.com/apple/container/releases"
 
-// localHost names this machine. Every call names its host, so that remote
-// hosts need no new interface (desktop spec 3).
+// localHost names this machine. Every call names its host; remote ones have
+// the IDs from Hosts.
 const localHost = "local"
 
 // quitTimeout is how long quitting waits for sessions and their scans.
@@ -89,18 +89,23 @@ type App struct {
 	terms *terminal.Manager
 
 	mu       sync.Mutex
-	running  []TraySandbox
+	running  map[string][]TraySandbox // by host
+	home     string
 	env      []string // the user's login shell environment
 	store    *store.Store
-	client   *cli.Client
-	file     fs.FileInfo // the client's file when its version was checked
-	quitting bool        // the user agreed to end the sessions
-	force    bool        // and does not want to wait for them
+	local    *host.Local
+	file     fs.FileInfo // the local CLI's file when its version was checked
+	ssh      *host.SSH   // nil until there is a remote host
+	remotes  map[string]*remote
+	quitting bool // the user agreed to end the sessions
+	force    bool // and does not want to wait for them
 }
 
 // New returns the backend for ui.
 func New(ui UI) *App {
-	return &App{ui: ui, terms: terminal.NewManager(events{ui})}
+	a := &App{ui: ui, running: map[string][]TraySandbox{}, remotes: map[string]*remote{}}
+	a.terms = terminal.NewManager(events{a})
+	return a
 }
 
 // Connect reads the user's environment and settings, and finds and checks the
@@ -111,7 +116,7 @@ func (a *App) Connect(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	env, err := cli.LoginEnv(ctx, os.Getenv("SHELL"), home)
+	env, err := host.LoginEnv(ctx, os.Getenv("SHELL"), home)
 	if err != nil {
 		return Info{}, err
 	}
@@ -119,15 +124,15 @@ func (a *App) Connect(ctx context.Context) (Info, error) {
 }
 
 func (a *App) connect(ctx context.Context, env []string, home string) (Info, error) {
-	st, err := store.Open(store.Dir(func(k string) string { return cli.Lookup(env, k) }, home))
+	st, err := store.Open(store.Dir(func(k string) string { return host.Lookup(env, k) }, home))
 	if err != nil {
 		return Info{}, err
 	}
 	a.mu.Lock()
-	a.env, a.store, a.client = env, st, nil
+	a.home, a.env, a.store, a.local = home, env, st, nil
 	a.mu.Unlock()
 	info := Info{Platform: runtime.GOOS, Settings: st.Settings(), CLI: CLIInfo{Others: []string{}}}
-	c, err := cli.Find(env, info.Settings.CLIPath)
+	c, err := host.Find(env, info.Settings.CLIPath)
 	if err != nil {
 		info.Problem = err.Error()
 		return info, nil
@@ -142,7 +147,7 @@ func (a *App) connect(ctx context.Context, env []string, home string) (Info, err
 	if err != nil {
 		return Info{}, err
 	}
-	if info.CLI.Version, err = c.CheckVersion(ctx); err != nil {
+	if info.CLI.Version, err = (&cli.Client{Host: c}).CheckVersion(ctx); err != nil {
 		if ctx.Err() != nil {
 			return Info{}, err
 		}
@@ -150,36 +155,49 @@ func (a *App) connect(ctx context.Context, env []string, home string) (Info, err
 		return info, nil
 	}
 	a.mu.Lock()
-	a.client, a.file = c, file
+	a.local, a.file = c, file
 	a.mu.Unlock()
 	return info, nil
 }
 
-// on returns the CLI of a host. If its file has changed since its version was
-// checked, the version is checked again.
-func (a *App) on(ctx context.Context, host string) (*cli.Client, error) {
-	if host != localHost {
-		return nil, fmt.Errorf("unknown host %q", host)
+// on returns the CLI of a host.
+func (a *App) on(ctx context.Context, id string) (*cli.Client, error) {
+	if id == localHost {
+		l, err := a.localCLI(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &cli.Client{Host: l}, nil
 	}
+	r, err := a.remote(id)
+	if err != nil {
+		return nil, err
+	}
+	return r.cli, r.ready(ctx)
+}
+
+// localCLI returns the CLI on this machine. If its file has changed since its
+// version was checked, the version is checked again.
+func (a *App) localCLI(ctx context.Context) (*host.Local, error) {
 	a.mu.Lock()
-	c, checked := a.client, a.file
+	l, checked := a.local, a.file
 	a.mu.Unlock()
-	if c == nil {
-		return nil, errors.New("not connected to agent-sandbox")
+	if l == nil {
+		return nil, errors.New("there is no usable agent-sandbox on this computer")
 	}
-	file, err := os.Stat(c.Path)
+	file, err := os.Stat(l.Path)
 	if err != nil {
 		return nil, err
 	}
 	if !os.SameFile(file, checked) || file.Size() != checked.Size() || !file.ModTime().Equal(checked.ModTime()) {
-		if _, err := c.CheckVersion(ctx); err != nil {
+		if _, err := (&cli.Client{Host: l}).CheckVersion(ctx); err != nil {
 			return nil, err
 		}
 		a.mu.Lock()
 		a.file = file
 		a.mu.Unlock()
 	}
-	return c, nil
+	return l, nil
 }
 
 func (a *App) saved() (*store.Store, error) {
@@ -199,7 +217,7 @@ func (a *App) SaveSettings(s store.Settings) error {
 		return err
 	}
 	if s.CLIPath != "" && s.CLIPath != st.Settings().CLIPath {
-		c, err := cli.Find(nil, s.CLIPath)
+		c, err := host.Find(nil, s.CLIPath)
 		if err != nil {
 			return err
 		}
@@ -210,7 +228,7 @@ func (a *App) SaveSettings(s store.Settings) error {
 	if err := st.SetSettings(s); err != nil {
 		return err
 	}
-	a.updateTray(s.Tray, nil)
+	a.updateTray()
 	return nil
 }
 
@@ -223,7 +241,7 @@ func (a *App) checker() setup.Checker {
 // SetupChecks checks what sessions need. It changes nothing.
 func (a *App) SetupChecks(ctx context.Context, host string) ([]setup.Check, error) {
 	if host != localHost {
-		return nil, fmt.Errorf("unknown host %q", host)
+		return a.remoteChecks(ctx, host)
 	}
 	if _, err := a.saved(); err != nil {
 		return nil, err
@@ -238,41 +256,56 @@ func (a *App) SetupChecks(ctx context.Context, host string) ([]setup.Check, erro
 // OpenContainerReleases opens the download page of Apple container.
 func (a *App) OpenContainerReleases() error { return a.ui.OpenURL(containerReleases) }
 
-// StartService starts Apple's container service in a new terminal and returns
-// the terminal's ID.
-func (a *App) StartService(host string, cols, rows uint16) (string, error) {
-	if host != localHost {
-		return "", fmt.Errorf("unknown host %q", host)
-	}
+// StartService starts Apple's container service on this machine in a new
+// terminal and returns the terminal's ID.
+func (a *App) StartService(cols, rows uint16) (string, error) {
 	cmd, err := a.checker().StartService()
 	if err != nil {
 		return "", err
 	}
-	return a.terms.Start(cmd, cols, rows)
+	return a.terms.Start(cmd, terminal.Options{Cols: cols, Rows: rows})
 }
 
-// Status lists all projects, sandboxes and findings.
-func (a *App) Status(ctx context.Context, host string) (overview.Overview, error) {
-	c, err := a.on(ctx, host)
+// Status lists all projects, sandboxes, findings and lasting sessions of a
+// host. What is wrong with a remote host is the kind of a HostError.
+func (a *App) Status(ctx context.Context, host string) (HostStatus, error) {
+	var s HostStatus
+	var err error
+	if host == localHost {
+		s, err = a.localStatus(ctx)
+	} else {
+		s, err = a.remoteStatus(ctx, host)
+		err = withKind(err)
+	}
+	if ctx.Err() != nil {
+		return HostStatus{}, ctx.Err()
+	}
+	if err == nil || host != localHost { // nothing can be done on a host that does not answer
+		a.setRunning(host, &s.Overview)
+	}
+	return s, err
+}
+
+func (a *App) localStatus(ctx context.Context) (HostStatus, error) {
+	l, err := a.localCLI(ctx)
 	if err != nil {
-		return overview.Overview{}, err
+		return HostStatus{}, err
 	}
 	st, err := a.saved()
 	if err != nil {
-		return overview.Overview{}, err
+		return HostStatus{}, err
 	}
-	s, err := c.Status(ctx)
+	s, err := (&cli.Client{Host: l}).Status(ctx)
 	if err != nil {
-		return overview.Overview{}, err
+		return HostStatus{}, err
 	}
 	o := overview.Make(s, st.Projects(), overview.Missing)
 	for _, p := range o.Projects {
-		if err := c.OutsideOf(p.Root); err != nil {
-			return overview.Overview{}, err
+		if err := l.OutsideOf(p.Root); err != nil {
+			return HostStatus{}, err
 		}
 	}
-	a.updateTray(st.Settings().Tray, &o)
-	return o, nil
+	return HostStatus{Overview: o, Sessions: []host.Session{}}, nil
 }
 
 // StopSandbox stops a sandbox and ends its sessions.
@@ -293,7 +326,7 @@ func (a *App) Logs(ctx context.Context, host, root, name string) (string, error)
 	return c.Logs(ctx, root, name)
 }
 
-// PickProject asks for a project folder, remembers its project and returns the
+// PickProject asks for a project folder on this machine, remembers its project and returns the
 // project's root, or "" if none was chosen.
 func (a *App) PickProject(ctx context.Context) (string, error) {
 	dir, err := a.ui.PickFolder("Open project")
@@ -304,7 +337,7 @@ func (a *App) PickProject(ctx context.Context) (string, error) {
 }
 
 func (a *App) addProject(ctx context.Context, dir string) (string, error) {
-	c, err := a.on(ctx, localHost)
+	l, err := a.localCLI(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -312,11 +345,11 @@ func (a *App) addProject(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s, err := c.ProjectStatus(ctx, dir)
+	s, err := (&cli.Client{Host: l}).ProjectStatus(ctx, dir)
 	if err != nil {
 		return "", err
 	}
-	if err := c.OutsideOf(s.ProjectRoot); err != nil {
+	if err := l.OutsideOf(s.ProjectRoot); err != nil {
 		return "", err
 	}
 	return s.ProjectRoot, st.AddProject(s.ProjectRoot)
@@ -324,12 +357,12 @@ func (a *App) addProject(ctx context.Context, dir string) (string, error) {
 
 // ForgetProject removes a folder from the app's list. It deletes nothing.
 func (a *App) ForgetProject(host, root string) error {
-	if host != localHost {
-		return fmt.Errorf("unknown host %q", host)
-	}
 	st, err := a.saved()
 	if err != nil {
 		return err
+	}
+	if host != localHost {
+		return st.RemoveHostProject(host, root)
 	}
 	return st.RemoveProject(root)
 }
@@ -411,15 +444,19 @@ func (a *App) Prune(ctx context.Context, host string, o cli.PruneOptions, planID
 // OpenTask starts a session or another interactive command in a new terminal
 // and returns the terminal's ID.
 func (a *App) OpenTask(ctx context.Context, host string, t cli.Task, cols, rows uint16) (string, error) {
-	c, err := a.on(ctx, host)
+	o := terminal.Options{Cols: cols, Rows: rows}
+	if host != localHost {
+		return a.openRemote(ctx, host, t, o)
+	}
+	l, err := a.localCLI(ctx)
 	if err != nil {
 		return "", err
 	}
-	cmd, err := c.TaskCommand(t)
+	dir, args, err := (&cli.Client{Host: l}).TaskArgs(t)
 	if err != nil {
 		return "", err
 	}
-	return a.terms.Start(cmd, cols, rows)
+	return a.terms.Start(l.Command(dir, args...), o)
 }
 
 // WriteTerminal sends keyboard input.
@@ -434,7 +471,7 @@ func (a *App) ResizeTerminal(id string, cols, rows uint16) error {
 func (a *App) AckTerminal(id string, n int) error { return a.terms.Ack(id, n) }
 
 // CloseTask ends a terminal's command. exitEvent follows once a session's
-// scan is done.
+// scan is done. A lasting session on a remote host is not ended, only left.
 func (a *App) CloseTask(id string) error { return a.terms.Close(id) }
 
 // Quit ends the app after the user agreed to end the sessions. With force it
@@ -447,19 +484,19 @@ func (a *App) Quit(force bool) {
 }
 
 // MayQuit reports whether the app can quit without asking. If not, it makes the
-// window ask.
+// window ask. Lasting sessions on remote hosts go on, so they do not count.
 func MayQuit(a *App) bool {
 	a.mu.Lock()
 	quitting := a.quitting
 	a.mu.Unlock()
-	if quitting || a.terms.Open() == 0 {
+	if quitting || a.terms.Busy() == 0 {
 		return true
 	}
 	a.ui.Emit(quitEvent, nil)
 	return false
 }
 
-// ServiceShutdown ends all sessions when the app quits.
+// ServiceShutdown ends all sessions and connections when the app quits.
 func (a *App) ServiceShutdown() error {
 	a.mu.Lock()
 	timeout := quitTimeout
@@ -469,14 +506,17 @@ func (a *App) ServiceShutdown() error {
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return a.terms.CloseAll(ctx)
+	return errors.Join(a.terms.CloseAll(ctx), a.disconnectAll())
 }
 
 // events sends terminal output to the window.
-type events struct{ ui UI }
+type events struct{ a *App }
 
 func (e events) Output(id string, data []byte) {
-	e.ui.Emit(outputEvent, OutputData{ID: id, Data: base64.StdEncoding.EncodeToString(data)})
+	e.a.ui.Emit(outputEvent, OutputData{ID: id, Data: base64.StdEncoding.EncodeToString(data)})
 }
 
-func (e events) Exited(id string, code int) { e.ui.Emit(exitEvent, ExitData{ID: id, Code: code}) }
+func (e events) Exited(id string, code int) {
+	e.a.exited(id, code)
+	e.a.ui.Emit(exitEvent, ExitData{ID: id, Code: code})
+}

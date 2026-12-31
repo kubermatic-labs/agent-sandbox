@@ -1,7 +1,28 @@
 import { Call, Events } from '@wailsio/runtime';
 
-/** The only host for now; remote hosts come later (desktop spec 5.7). */
+/** This computer. Remote hosts have IDs of their own (desktop spec 5.7). */
 export const LOCAL = 'local';
+
+/** Names a host in the backend and for the user. */
+export interface HostRef {
+  id: string;
+  /** '' for this computer. */
+  name: string;
+}
+
+export const HERE: HostRef = { id: LOCAL, name: '' };
+
+/** A remote host in the user's list. */
+export interface Host extends HostRef {
+  /** 0 for the one in the SSH config. */
+  port: number;
+  keyFile: string;
+  /** Folders opened before. */
+  recent: string[];
+}
+
+/** Why a remote host cannot be used now; '' for any other error. */
+export type ErrorKind = 'disconnected' | 'login' | 'hostkey' | 'off' | 'setup' | '';
 
 export interface Sandbox {
   name: string;
@@ -28,10 +49,38 @@ export interface Project {
   opened: boolean;
 }
 
+/** A session on a remote host, which goes on without the app. */
+export interface RemoteSession {
+  id: string;
+  root: string;
+  /** Of the sandbox. */
+  name: string;
+  args: string[];
+  startedAt: string;
+  attached: boolean;
+  /** Null while it runs, negative if nobody knows. */
+  exitCode: number | null;
+}
+
 export interface Overview {
   projects: Project[];
   sandboxes: Sandbox[];
   findings: (Finding & { projectRoot: string })[];
+  sessions: RemoteSession[];
+}
+
+/** What makes sessions on a remote host go on without the app. */
+export interface Capabilities {
+  tmux: string | null;
+  userServices: boolean;
+  lingering: boolean | null;
+}
+
+export interface Folders {
+  dir: string;
+  parent: string | null;
+  dirs: string[];
+  truncated: boolean;
 }
 
 export interface Worktree {
@@ -51,7 +100,7 @@ export interface Settings {
 }
 
 export interface Check {
-  id: 'runtime' | 'service' | 'sandboxes' | 'image';
+  id: 'runtime' | 'service' | 'sandboxes' | 'image' | 'connection' | 'cli' | 'tmux' | 'lingering';
   state: 'ok' | 'failed' | 'optional' | 'unknown';
   detail: string;
   /** A command for the user to run, '' if there is none. */
@@ -102,14 +151,16 @@ export interface PrunePlan {
 
 /** An interactive command, run in a terminal tab. */
 export interface Task {
-  kind: 'session' | 'build' | 'init' | 'trust' | 'login' | 'service';
-  /** The project; '' for a login or the container service. */
+  kind: 'session' | 'build' | 'init' | 'trust' | 'login' | 'service' | 'connect' | 'attach';
+  /** The project; '' for a login, a connection or the container service. */
   root: string;
   name?: string;
   git?: string;
   profile?: string;
   agent?: string;
   preset?: string;
+  /** The ID of a session on a remote host. */
+  session?: string;
 }
 
 const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
@@ -117,24 +168,36 @@ const call = <T>(method: string, ...args: unknown[]): Promise<T> =>
 
 export const connect = () => call<Info>('Connect');
 export const saveSettings = (settings: Settings) => call<void>('SaveSettings', settings);
-export const setupChecks = () => call<Check[]>('SetupChecks', LOCAL);
+export const setupChecks = (host: string) => call<Check[]>('SetupChecks', host);
 export const openContainerReleases = () => call<void>('OpenContainerReleases');
-export const getStatus = () => call<Overview>('Status', LOCAL);
-export const stopSandbox = (root: string, name: string) => call<void>('StopSandbox', LOCAL, root, name);
-export const logs = (root: string, name: string) => call<string>('Logs', LOCAL, root, name);
+export const hosts = () => call<Host[]>('Hosts');
+export const addHost = (host: Pick<Host, 'name' | 'port' | 'keyFile'>) => call<string>('AddHost', host);
+export const removeHost = (host: string) => call<void>('RemoveHost', host);
+export const connectHost = (host: string) => call<void>('ConnectHost', host);
+export const disconnectHost = (host: string) => call<void>('DisconnectHost', host);
+export const hostCapabilities = (host: string) => call<Capabilities>('HostCapabilities', host);
+export const folders = (host: string, dir: string) => call<Folders>('Folders', host, dir);
+export const openFolder = (host: string, dir: string) => call<string>('OpenFolder', host, dir);
+export const endSession = (host: string, session: string) => call<void>('EndSession', host, session);
+export const forgetSession = (host: string, session: string) => call<void>('ForgetSession', host, session);
+export const installScript = () => call<string>('InstallScript');
+export const installCLI = (host: string) => call<string>('InstallCLI', host);
+export const getStatus = (host: string) => call<Overview>('Status', host);
+export const stopSandbox = (host: string, root: string, name: string) => call<void>('StopSandbox', host, root, name);
+export const logs = (host: string, root: string, name: string) => call<string>('Logs', host, root, name);
 export const pickProject = () => call<string>('PickProject');
-export const forgetProject = (root: string) => call<void>('ForgetProject', LOCAL, root);
-export const projectFindings = (root: string) => call<Finding[]>('ProjectFindings', LOCAL, root);
-export const worktrees = (root: string) => call<Worktree[]>('Worktrees', LOCAL, root);
-export const removeWorktree = (root: string, name: string, force: boolean, branch: boolean) =>
-  call<void>('RemoveWorktree', LOCAL, root, name, force, branch);
-export const trustState = (root: string) => call<'trusted' | 'untrusted' | 'absent'>('TrustState', LOCAL, root);
-export const profiles = () => call<Profile[]>('Profiles', LOCAL);
-export const logout = (name: string) => call<void>('Logout', LOCAL, name);
-export const planPrune = (options: PruneOptions) => call<PrunePlan>('PlanPrune', LOCAL, options);
-export const prune = (options: PruneOptions, planId: string) => call<void>('Prune', LOCAL, options, planId);
-export const openTask = (task: Task, cols: number, rows: number) =>
-  task.kind === 'service' ? call<string>('StartService', LOCAL, cols, rows) : call<string>('OpenTask', LOCAL, task, cols, rows);
+export const forgetProject = (host: string, root: string) => call<void>('ForgetProject', host, root);
+export const projectFindings = (host: string, root: string) => call<Finding[]>('ProjectFindings', host, root);
+export const worktrees = (host: string, root: string) => call<Worktree[]>('Worktrees', host, root);
+export const removeWorktree = (host: string, root: string, name: string, force: boolean, branch: boolean) =>
+  call<void>('RemoveWorktree', host, root, name, force, branch);
+export const trustState = (host: string, root: string) => call<'trusted' | 'untrusted' | 'absent'>('TrustState', host, root);
+export const profiles = (host: string) => call<Profile[]>('Profiles', host);
+export const logout = (host: string, name: string) => call<void>('Logout', host, name);
+export const planPrune = (host: string, options: PruneOptions) => call<PrunePlan>('PlanPrune', host, options);
+export const prune = (host: string, options: PruneOptions, planId: string) => call<void>('Prune', host, options, planId);
+export const openTask = (host: string, task: Task, cols: number, rows: number) =>
+  task.kind === 'service' ? call<string>('StartService', cols, rows) : call<string>('OpenTask', host, task, cols, rows);
 export const writeTerminal = (id: string, data: string) => call<void>('WriteTerminal', id, data);
 export const resizeTerminal = (id: string, cols: number, rows: number) => call<void>('ResizeTerminal', id, cols, rows);
 export const ackTerminal = (id: string, n: number) => call<void>('AckTerminal', id, n);
@@ -146,6 +209,7 @@ export const onQuit = (listener: () => void): (() => void) => Events.On('app:qui
 
 export interface TrayAction {
   action: 'open' | 'stop';
+  host: string;
   root: string;
   name: string;
 }
@@ -190,4 +254,15 @@ export function message(error: unknown): string {
     // plain text
   }
   return text;
+}
+
+/** What a failed call says about its host. */
+export function errorKind(error: unknown): ErrorKind {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause && typeof cause === 'object' && 'kind' in cause ? (cause.kind as ErrorKind) : '';
+}
+
+/** A new session's ID. */
+export function newSessionID(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 }

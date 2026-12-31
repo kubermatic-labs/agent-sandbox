@@ -1,5 +1,5 @@
-// Package store keeps the app's settings and the folders the user has opened,
-// inside the CLI's config directory (desktop spec 5.6). The CLI refuses
+// Package store keeps the app's settings, the remote hosts and the folders the
+// user has opened, inside the CLI's config directory (desktop spec 5.6). The CLI refuses
 // projects that overlap this directory, so an agent cannot change the file.
 package store
 
@@ -12,7 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
+
+// maxRecent is how many recent folders are kept per host.
+const maxRecent = 8
 
 // Settings are what the user can change in the app.
 type Settings struct {
@@ -37,9 +42,17 @@ func (s Settings) validate() error {
 	return nil
 }
 
+// Host is a remote host. Its paths mean nothing on this machine.
+type Host struct {
+	host.Target
+	Projects []string `json:"projects"` // roots of opened folders
+	Recent   []string `json:"recent"`   // folders chosen before, newest first
+}
+
 type data struct {
 	Settings Settings `json:"settings"`
 	Projects []string `json:"projects"` // roots of opened folders
+	Hosts    []Host   `json:"hosts,omitempty"`
 }
 
 // Store is the app's file. Its methods can be called concurrently.
@@ -77,6 +90,11 @@ func Open(dir string) (*Store, error) {
 	}
 	if err := s.data.Settings.validate(); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", s.path, err)
+	}
+	for _, h := range s.data.Hosts {
+		if err := h.Validate(); err != nil {
+			return nil, fmt.Errorf("reading %s: %w", s.path, err)
+		}
 	}
 	return s, nil
 }
@@ -116,6 +134,64 @@ func (s *Store) AddProject(root string) error {
 func (s *Store) RemoveProject(root string) error {
 	return s.change(func(d *data) {
 		d.Projects = slices.DeleteFunc(slices.Clone(d.Projects), func(p string) bool { return p == root })
+	})
+}
+
+// Hosts returns the remote hosts.
+func (s *Store) Hosts() []Host {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.data.Hosts) // changes replace a host's lists as a whole
+}
+
+// AddHost remembers a remote host.
+func (s *Store) AddHost(t host.Target) error {
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	for _, h := range s.Hosts() {
+		if h.ID() == t.ID() {
+			return fmt.Errorf("%s is already in the list", t.Name)
+		}
+	}
+	return s.change(func(d *data) { d.Hosts = append(slices.Clone(d.Hosts), Host{Target: t}) })
+}
+
+// RemoveHost forgets a remote host and its folders.
+func (s *Store) RemoveHost(id string) error {
+	return s.change(func(d *data) {
+		d.Hosts = slices.DeleteFunc(slices.Clone(d.Hosts), func(h Host) bool { return h.ID() == id })
+	})
+}
+
+func (s *Store) changeHost(id string, f func(*Host)) error {
+	return s.change(func(d *data) {
+		d.Hosts = slices.Clone(d.Hosts)
+		for i := range d.Hosts {
+			if d.Hosts[i].ID() == id {
+				f(&d.Hosts[i])
+			}
+		}
+	})
+}
+
+// AddHostProject remembers a project on a remote host, and the folder the user
+// chose to open it.
+func (s *Store) AddHostProject(id, root, folder string) error {
+	return s.changeHost(id, func(h *Host) {
+		if !slices.Contains(h.Projects, root) {
+			h.Projects = append(slices.Clone(h.Projects), root)
+		}
+		recent := append([]string{folder}, slices.DeleteFunc(slices.Clone(h.Recent), func(p string) bool { return p == folder })...)
+		h.Recent = recent[:min(len(recent), maxRecent)]
+	})
+}
+
+// RemoveHostProject forgets a project on a remote host. It stays among the
+// recent folders.
+func (s *Store) RemoveHostProject(id, root string) error {
+	return s.changeHost(id, func(h *Host) {
+		h.Projects = slices.DeleteFunc(slices.Clone(h.Projects), func(p string) bool { return p == root })
 	})
 }
 

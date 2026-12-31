@@ -3,8 +3,8 @@ import {
 } from '@kubermatic/ui-kit';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { message, type Finding, type Sandbox } from './api';
-import { visible } from './text';
+import { message, type Finding, type HostRef, type Sandbox } from './api';
+import { on, visible } from './text';
 
 /** A failed command: what the CLI said, with a copy button (desktop spec 7). */
 export function CommandError({ title, error }: { title: string; error?: string }) {
@@ -16,10 +16,11 @@ export function CommandError({ title, error }: { title: string; error?: string }
   );
 }
 
-export function FindingsAlert({ findings, title = 'Check these files before you use them on this computer' }: { findings: Finding[]; title?: string }) {
+export function FindingsAlert({ findings, host, isNew }: { findings: Finding[]; host: HostRef; isNew?: boolean }) {
   if (!findings.length) return null;
+  const where = on(host) || ' on this computer';
   return (
-    <Alert tone="error" title={title}>
+    <Alert tone="error" title={`${isNew ? 'New findings: check' : 'Check'} these files before you use them${where}`}>
       <ul>
         {findings.map((f) => (
           <li key={f.projectId + f.path + f.reason} className="break-words">
@@ -77,7 +78,7 @@ export function useLoad<T>(load: () => Promise<T>) {
   return { data, error, reload };
 }
 
-const CANCELLED = 'You cancelled it. The step that was under way may still have been finished.';
+const CANCELLED = 'You cancelled it. What was under way may still have been finished.';
 
 /** Runs a change with progress; on failure it returns false and keeps the message. cancel ends the change under way. */
 export function useAction() {
@@ -144,5 +145,18 @@ export function Choice({ label, value, onValueChange, options }: ChoiceProps) {
         </SelectContent>
       </Select>
     </Field>
+  );
+}
+
+/** Chooses the host a page is about. Without remote hosts there is nothing to choose. */
+export function HostChoice({ host, hosts, onHost }: { host: HostRef; hosts: HostRef[]; onHost: (host: HostRef) => void }) {
+  if (hosts.length < 2) return null;
+  return (
+    <Choice
+      label="Host"
+      value={host.id}
+      onValueChange={(id) => onHost(hosts.find((h) => h.id === id) ?? host)}
+      options={hosts.map((h) => ({ value: h.id, label: visible(h.name) || 'This computer' }))}
+    />
   );
 }

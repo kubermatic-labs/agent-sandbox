@@ -1,4 +1,4 @@
-package cli
+package host
 
 import (
 	"bytes"
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -55,4 +56,14 @@ func LoginEnv(ctx context.Context, shell, home string) ([]string, error) {
 		return nil, errors.New("your login shell sets no PATH")
 	}
 	return env, nil
+}
+
+// Lookup returns a variable's value in env, or "".
+func Lookup(env []string, key string) string {
+	for _, kv := range slices.Backward(env) {
+		if v, ok := strings.CutPrefix(kv, key+"="); ok {
+			return v
+		}
+	}
+	return ""
 }

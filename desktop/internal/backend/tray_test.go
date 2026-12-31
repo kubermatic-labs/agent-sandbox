@@ -22,7 +22,7 @@ echo '{"version":1,"findings":[],"sandboxes":[
 	}
 	ui := a.ui.(*fakeUI)
 	// No command works in a folder that is gone.
-	if want := "true [{" + root + " default}]"; ui.tray != want {
+	if want := "true [{local  " + root + " default}]"; ui.tray != want {
 		t.Errorf("%s, want %s", ui.tray, want)
 	}
 	s := a.store.Settings()
@@ -35,6 +35,10 @@ echo '{"version":1,"findings":[],"sandboxes":[
 func TestTrayLabel(t *testing.T) {
 	s := TraySandbox{Root: "/src/my_\u202eshop\n", Name: "dev"}
 	if got := s.Label(); got != "my_\ufffdshop\ufffd · dev" {
+		t.Errorf("%q", got)
+	}
+	s.HostName = "box"
+	if got := s.Label(); got != "box: my_\ufffdshop\ufffd · dev" {
 		t.Errorf("%q", got)
 	}
 }

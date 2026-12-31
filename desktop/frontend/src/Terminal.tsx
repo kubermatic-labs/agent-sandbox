@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@kubermatic/ui-kit';
 import { useEffect, useRef, useState } from 'react';
 
 import { ackTerminal, message, onTerminal, openTask, resizeTerminal, writeTerminal, type Task } from './api';
+import { inOrder } from './text';
 
 // Fixed per theme, chosen to stay readable on the kit's backgrounds. The kit has no tokens for them (desktop spec 2.4).
 /* eslint-disable kubermatic/no-color-literals */
@@ -38,6 +39,7 @@ function xtermTheme(dark: boolean): ITheme {
 }
 
 interface Props {
+  host: string;
   task: Task;
   active: boolean;
   /** Faster drawing with the graphics card, which fails on some Linux setups (desktop spec 2.2). */
@@ -47,7 +49,7 @@ interface Props {
 }
 
 /** One interactive command. Everything it prints is untrusted: it sets no titles, opens no links and reaches no clipboard. */
-export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
+export function Terminal({ host, task, active, webgl, onStarted, onEnded }: Props) {
   const element = useRef<HTMLDivElement>(null);
   const xterm = useRef<{ term: XTerm; fit: FitAddon }>(undefined);
   const callbacks = useRef({ onStarted, onEnded });
@@ -91,7 +93,7 @@ export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
 
     // StrictMode mounts twice in development; only the second mount may start a session.
     const start = setTimeout(() => {
-      openTask(task, term.cols, term.rows).then(
+      openTask(host, task, term.cols, term.rows).then(
         (id) => {
           callbacks.current.onStarted(id);
           onTerminal(id, (event) => {
@@ -105,9 +107,9 @@ export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
               callbacks.current.onEnded({ code: event.exit });
             }
           });
-          // After the session ended there is nothing to write to.
-          term.onData((data) => void writeTerminal(id, data).catch(() => {}));
-          term.onBinary((data) => void writeTerminal(id, data).catch(() => {}));
+          const input = inOrder((data) => writeTerminal(id, data));
+          term.onData(input);
+          term.onBinary(input);
           term.onResize(({ cols, rows }) => void resizeTerminal(id, cols, rows).catch(() => {}));
           void resizeTerminal(id, term.cols, term.rows).catch(() => {});
         },
@@ -125,7 +127,7 @@ export function Terminal({ task, active, webgl, onStarted, onEnded }: Props) {
       container.removeEventListener('paste', onPaste, true);
       term.dispose();
     };
-  }, [task]);
+  }, [host, task]);
 
   // The kit's provider sets the class on <html> after this component's effects,
   // and only then do the tokens have the new theme's values.

@@ -5,13 +5,16 @@ import { quit } from './api';
 import type { Tab } from './useTasks';
 
 interface Props {
+  /** What quitting ends. */
   running: Tab[];
+  /** Sessions on remote hosts go on. */
+  lasting: number;
   onEndAll: () => void;
   onClose: () => void;
 }
 
 /** Quitting ends every session and waits for its scan; the user can skip the wait (desktop spec 5.4). */
-export function QuitDialog({ running, onEndAll, onClose }: Props) {
+export function QuitDialog({ running, lasting, onEndAll, onClose }: Props) {
   const [ending, setEnding] = useState(false);
   const total = useRef(running.length);
   useEffect(() => {
@@ -34,6 +37,7 @@ export function QuitDialog({ running, onEndAll, onClose }: Props) {
               <li key={t.key}>{t.title}</li>
             ))}
           </ul>
+          {lasting > 0 && <p className="text-sm">{lasting === 1 ? 'One session on a remote host goes on.' : `${lasting} sessions on remote hosts go on.`}</p>}
           {ending && (
             <Alert tone="warning" title="Quitting now may skip that check">
               You would then not learn about files that could run on this computer.

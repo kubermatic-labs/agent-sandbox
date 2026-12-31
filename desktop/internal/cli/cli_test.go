@@ -5,12 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"k8c.io/agent-sandbox/desktop/internal/host"
 )
 
 // goldens are the CLI's own examples, so a breaking change fails here.
@@ -26,11 +27,11 @@ func fakeCLI(t *testing.T, script string) *Client {
 	if err := os.WriteFile(filepath.Join(dir, "agent-sandbox"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Find([]string{"PATH=relative:/nonexistent:" + dir + ":/usr/bin:/bin"}, "")
+	c, err := host.Find([]string{"PATH=relative:/nonexistent:" + dir + ":/usr/bin:/bin"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c
+	return &Client{Host: c}
 }
 
 func golden(t *testing.T, name string) string {
@@ -75,45 +76,6 @@ func TestCheckVersion(t *testing.T) {
 		"no version":         `echo '{}'`,
 	} {
 		if _, err := fakeCLI(t, script).CheckVersion(ctx); !errors.Is(err, ErrUnsupported) {
-			t.Errorf("%s: %v", name, err)
-		}
-	}
-}
-
-func TestFind(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"a", "b", "c", "e"} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	first, second := filepath.Join(dir, "b/agent-sandbox"), filepath.Join(dir, "c/agent-sandbox")
-	for p, mode := range map[string]os.FileMode{filepath.Join(dir, "a/agent-sandbox"): 0o644, first: 0o755, second: 0o755} {
-		if err := os.WriteFile(p, nil, mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(first, filepath.Join(dir, "e/agent-sandbox")); err != nil {
-		t.Fatal(err)
-	}
-	env := []string{"PATH=" + dir + "/a:" + dir + "/e:" + dir + "/b:" + dir + "/c"}
-	c, err := Find(env, "")
-	if err != nil || c.Path != first || !slices.Equal(c.Others, []string{second}) {
-		t.Errorf("%+v, %v", c, err)
-	}
-	if c, err := Find(env, second); err != nil || c.Path != second {
-		t.Errorf("configured: %+v, %v", c, err)
-	}
-	for name, err := range map[string]error{
-		"none in PATH":             func() error { _, err := Find([]string{"PATH=" + dir}, ""); return err }(),
-		"configured, missing":      func() error { _, err := Find(env, dir+"/gone"); return err }(),
-		"configured, no program":   func() error { _, err := Find(env, dir+"/a/agent-sandbox"); return err }(),
-		"configured, is directory": func() error { _, err := Find(env, dir); return err }(),
-	} {
-		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -182,30 +144,24 @@ func TestCancelledChangeFinishesItsStep(t *testing.T) {
 	}
 }
 
-func TestLoginEnv(t *testing.T) {
-	home := t.TempDir()
-	shell := filepath.Join(home, "shell")
-	write := func(s string) {
-		if err := os.WriteFile(shell, []byte("#!/bin/sh\n"+s), 0o755); err != nil {
-			t.Fatal(err)
+// Remote hosts are updated at their own pace.
+func TestSupportedVersions(t *testing.T) {
+	for _, tt := range []struct {
+		v, current int
+		want       bool
+	}{{1, 1, true}, {2, 1, false}, {0, 1, false}, {2, 3, true}, {1, 3, false}, {4, 3, false}} {
+		if supported(tt.v, tt.current) != tt.want {
+			t.Errorf("%+v", tt)
 		}
 	}
-	write("echo welcome\nexport PATH=/from/login:/usr/bin:/bin MULTI='a\nb=c'\nwhile [ \"$1\" != -c ]; do shift; done\neval \"$2\"\n")
-	env, err := LoginEnv(context.Background(), shell, home)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func TestListsAreNeverNull(t *testing.T) {
+	ctx := context.Background()
+	if p, err := fakeCLI(t, `echo '{"version":1,"profiles":[{"name":"a","variables":null}]}'`).Profiles(ctx); err != nil || p[0].Variables == nil {
+		t.Errorf("%+v, %v", p, err)
 	}
-	if Lookup(env, "PATH") != "/from/login:/usr/bin:/bin" || Lookup(env, "MULTI") != "a\nb=c" {
-		t.Errorf("%q", env)
-	}
-	write("exit 1\n")
-	if _, err := LoginEnv(context.Background(), shell, home); err == nil {
-		t.Error("a failing shell was accepted")
-	}
-	write("sleep 20\n")
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := LoginEnv(ctx, shell, home); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("hanging shell: %v", err)
+	if p, err := fakeCLI(t, `echo '{"version":1}'`).PlanPrune(ctx, PruneOptions{Scope: "all", State: true}); err != nil || p.Remove == nil || p.Keep == nil || p.UnknownProjects == nil {
+		t.Errorf("%+v, %v", p, err)
 	}
 }

@@ -1,7 +1,7 @@
 # agent-sandbox desktop: design
 
 Date: 2026-12-30
-Status: draft for review; phases 1 to 3 are implemented, except for what section 10 lists as open
+Status: draft for review; phases 1 to 4 are implemented, except for what section 10 lists as open
 Builds on: [agent-sandbox design](2026-11-12-agent-sandbox-design.md), cited below as "main spec"
 
 ## 1. Purpose
@@ -86,7 +86,9 @@ in a normal `PATH` directory, where the shell and the app use the same file.
 Lookup order: the path in the app's settings, then the user's `PATH` (section 5.5). The result is an absolute path with
 symlinks resolved. If `PATH` holds several CLIs, for example an older one from `go install`, the app uses the first, as
 the shell does, and shows a warning that lists them all. If it finds none, it shows the setup page (9.4). It refuses a
-binary located inside a known project root, because an agent could have written it.
+binary located inside a known project root, because an agent could have written it. The app cannot check this on a
+remote host. There it runs the CLI that the user's login shell finds, as in a shell, and that CLI itself refuses to mount
+directories of its `PATH`.
 
 ### 2.4 Frontend and UI kit
 
@@ -152,7 +154,7 @@ agent-sandbox-desktop
 desktop/
   go.mod               # k8c.io/agent-sandbox/desktop
   main.go
-  internal/{backend,cli,overview,setup,store,terminal}   # phase 4 adds host
+  internal/{backend,cli,host,overview,setup,store,terminal}   # host runs commands here or over ssh
   frontend/
   packaging/
 ```
@@ -272,7 +274,8 @@ Credentials screen or the dialog for a new session needs it, because reading it 
 The CLI keeps no list of projects. The app shows the union of project roots reported by `status --all --json` and the
 folders the user has opened in the app. Opening a folder inside a project opens that project. Removing a project from
 the list deletes nothing. A project whose folder is gone is shown as deleted and offers only cleanup, because the other
-commands need the folder.
+commands need the folder. On a remote host the app asks for each project's folder through `_remote`, at most once a
+minute, and counts it as gone only if the host says that it does not exist.
 
 ### 5.3 Refreshing
 
@@ -297,6 +300,7 @@ its working directory. Image builds, trust prompts, warnings and exit codes beha
 - **If the app crashes**, the PTY closes and the CLI receives SIGHUP, which is why 4.2 needs that change.
 - After a session ends, the app refreshes and shows new findings outside the terminal. Findings count as new if they were
   not there at an earlier refresh since the app started.
+- Sessions on remote hosts that run in tmux are only detached (5.7). Quitting neither asks about them nor waits.
 
 The agent process has to end with the CLI. Otherwise closing a tab would leave an agent working unseen, and the scan
 would run while it can still write files. Ending the engine's exec client is not enough, so the CLI ends the session's
@@ -347,13 +351,17 @@ Recent folders are remembered per host.
 - Background commands use `BatchMode`, so they fail instead of asking. The host is then shown as disconnected, with a
   connect button.
 - Host names starting with `-` are refused, and `--` ends the options.
+- After a failed login or a changed host key the app does not try again by itself, because servers lock out users who
+  fail often. The user connects again. A changed key can only be replaced outside the app, with `ssh-keygen -R`.
+- The shared connection ends when the app quits, or five minutes after the last command if the app crashes.
 
 **Running commands.** `ssh` passes its command to the remote user's shell as one string, and that shell also starts
 without the user's login `PATH`. The app therefore encodes working directory and arguments as one base64url word, which
 no shell interprets, and runs `agent-sandbox _remote WORD` in a login shell. `_remote` decodes it, changes the
 directory and runs one of a fixed list of CLI commands. The login shell supplies the full `PATH` that the mount check
 needs (5.5). Startup files may print text of their own, so `_remote` starts its output with a random marker from the
-request, and the app ignores everything before it.
+request, and the app ignores everything before it. The login shell is not interactive, so a `PATH` that only `.bashrc` or
+`.zshrc` sets is not seen. bash, dash, zsh and fish work; shells with another syntax, such as tcsh, do not.
 
 **Sessions keep running.** An agent must not stop because a laptop went to sleep.
 
@@ -391,11 +399,15 @@ shell, or the config's `command`, or one of the agents in 5.1. On macOS `start` 
 
 **Refreshing.** Each host is polled on its own, so a slow host does not delay others. After a failure the interval
 grows from 5 seconds to one minute. The last data stays visible, marked as outdated, and actions are disabled while
-disconnected.
+disconnected. A command that is cancelled or takes too long also ends on the host: `_remote run` ends it when its input
+ends, in the same way as section 7 says for local ones.
 
 **Setup.** The setup page (9.4) runs the same checks on the host, plus tmux and lingering. It can install or update the
 CLI in `~/.local/bin` from the release archive, checked against its checksum, after a click. Steps that need root are
-shown as commands to run in a terminal tab; the app does not run them.
+shown as commands to copy; the app does not run them. The installation runs the downloaded CLI once to see whether it
+knows `_remote`, and changes nothing if it does not. Version 0.2.0 does not, so until the next release the CLI has to be
+built from source. The checksum comes from the same place as the archive, so it finds a damaged download, not a forged
+release.
 
 **Credentials.** Profiles are stored in the remote host's keychain, and `login` runs there. Servers without a desktop
 session often have no usable keychain. The app then points to `secrets.env` on that host. Local profiles are never
@@ -418,6 +430,9 @@ does not get in the way, so a session holder in the CLI is not needed.
   sandbox, and the scan runs.
 - `sessions` in `status --json` counts all processes in the sandbox, so the app takes its list of sessions from
   `_remote`.
+
+The app was tested against an unprivileged `sshd` with `_remote`, tmux 3.8 and a stand-in for the CLI: a tab attaches
+again by itself after a lost connection, and sessions go on after the app quit.
 
 Still open: a real network with delays, a login through PAM, what happens at the last logout with and without lingering,
 and a full session with a signed-in agent.
@@ -486,6 +501,7 @@ keystrokes but never stores or logs them. A native form is not planned.
 | Command fails | Its stderr with a copy button; no automatic retry |
 | Command times out | The process group is killed and the last data is marked as outdated. Applies to read-only commands only |
 | Host unreachable or login expired | Host shown as disconnected with `ssh`'s message; sessions kept in tmux go on running |
+| Remote CLI missing, too old or without `_remote` | The host's setup page (9.4) |
 | JSON cannot be decoded | Error naming the command and both versions; never a partial view |
 
 Stop, prune, build and worktree removal have no app timeout. They show progress and can be cancelled. Cancelling stop,
@@ -501,7 +517,8 @@ them itself.
 - **Backend:** a fake CLI covers timeouts, bad output, version mismatch, overlapping refreshes and closing a tab during
   startup, a session and the scan.
 - **Remote:** tests against a local SSH server cover paths with spaces, quotes and newlines, shells other than bash,
-  noisy startup files, a dropped connection, reattaching, and a remote CLI that is one version older.
+  noisy startup files, a dropped connection, reattaching, an unreachable host, a changed host key and a remote CLI that
+  is one version older. The server is an unprivileged `sshd` with keys of its own. Tests without it use a fake `ssh`.
 - **Frontend:** component tests with Vitest and Testing Library, as in the UI kit, including hostile strings in every
   field shown. Each screen is also scanned with axe for WCAG 2.2 AA. The tests have no real browser, so contrast in light
   and dark is checked by eye.
@@ -570,8 +587,7 @@ name contains `UNSIGNED-DEV`.
 ### 9.4 Setup page
 
 The app checks the system at startup and shows this page when something is missing. Users who only work on remote hosts
-can skip the local runtime. Each check has its own status and
-fix:
+can skip the local runtime. Each check has its own status and fix:
 
 1. CLI present and compatible (4.4).
 2. Runtime present and recent enough.
@@ -589,6 +605,8 @@ continue anyway.
   `container` service; only the app does, on request.
 - The app never runs as root. Steps that need administrator rights use the system's own prompt, and the commands are
   fixed in the app, never taken from settings, project files or CLI output.
+- Each remote host has a page of its own with these checks: connection, CLI, sandboxes, base image, tmux and lingering
+  (5.7). If remote hosts are configured, a missing local CLI does not stop the app from starting.
 - Setup needs a network connection for the kernel and the base image. An offline installer is not planned.
 
 ### 9.5 Updates and removal
@@ -631,6 +649,9 @@ in the sandbox, and the prune plan check.
 
 Still open in phase 3: the end-to-end checklist on Fedora and macOS, the decision between Wails and Electron that phase 2
 left open (2.2), signing, the logo, third-party license notices in the packages, and publishing.
+
+Still open in phase 4: a real host with a real network and systemd, a full session with a signed-in agent (5.7), and a
+release whose CLI knows `_remote`.
 
 Phase 1 changes these parts of the main spec: 2.3 (commands), 2.5 (prune), 3.4 (`trust --json`), 4.2 and 4.3 (signals and
 ending a session). Its "single module" statement changes in phase 2. Phase 4 adds `_remote` (2.3, 4.2).
