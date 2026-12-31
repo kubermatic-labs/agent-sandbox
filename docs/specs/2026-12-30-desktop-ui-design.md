@@ -519,6 +519,10 @@ them itself.
 - **Remote:** tests against a local SSH server cover paths with spaces, quotes and newlines, shells other than bash,
   noisy startup files, a dropped connection, reattaching, an unreachable host, a changed host key and a remote CLI that
   is one version older. The server is an unprivileged `sshd` with keys of its own. Tests without it use a fake `ssh`.
+- **Remote, in a VM:** a workflow boots a Fedora VM with KVM and uses the backend against it, since a server on the same
+  machine shares its kernel, systemd and network. The tests cut the network during a session, log in with a password
+  through PAM, log out with and without lingering, restart the VM, and pass a credential to a stand-in for an agent. The
+  workflow runs when the code for remote hosts changes and every night. Its check is not required yet.
 - **Frontend:** component tests with Vitest and Testing Library, as in the UI kit, including hostile strings in every
   field shown. Each screen is also scanned with axe for WCAG 2.2 AA. The tests have no real browser, so contrast in light
   and dark is checked by eye.

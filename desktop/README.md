@@ -31,6 +31,16 @@ The tests for remote hosts start an `sshd` of their own on a loopback port if th
 settings in a temporary folder. They never use your own SSH setup. Set `ASB_REQUIRE_SSHD=1` or `ASB_REQUIRE_SHELLS=1` to
 let them fail instead of being skipped when `sshd`, or bash, dash, zsh or fish, is missing.
 
+`make desktop-vm-test` uses a real Linux machine as the remote host: it boots a Fedora VM in a rootless podman container,
+with keys and passwords made for that run, and deletes it afterwards. It needs podman, about 6 GB of disk and, without
+KVM, the better part of an hour. Set `ASB_VM_ACCEL=kvm` if you may use `/dev/kvm`. While you work on a test, keep the VM:
+
+```sh
+make build && desktop/test/vm/vm.sh up /tmp/vm      # prints the variables for go test
+cd desktop && ASB_VM=/tmp/vm go test -tags integration -run TestVM -v ./test
+test/vm/vm.sh down /tmp/vm
+```
+
 ## Remote hosts
 
 Under **Hosts**, add a Linux computer with a name from your SSH config or as `user@host`. The first connection opens in a
