@@ -175,18 +175,45 @@ func TestFakeOutputTailBoundsAndRecordsLimit(t *testing.T) {
 }
 
 func TestMountDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		name, out string
+		want      []string
+	}{
+		{"plain", `[{"Type":"bind","Destination":"/p","RW":true},{"Type":"bind","Destination":"/p/.git","RW":false}]`, []string{"/p", "/p/.git"}},
+		{"space", `[{"Destination":"/p q"},{"Destination":"/p q/.git"}]`, []string{"/p q", "/p q/.git"}},
+		{"other whitespace", `[{"Destination":"/ p\tq  r /.git "}]`, []string{"/ p\tq  r /.git "}},
+		// Split at the newline, this would claim that /p/.envrc is overlaid
+		// and hide a real finding.
+		{"newline", `[{"Destination":"/x\n/p/.envrc"}]`, []string{"/x\n/p/.envrc"}},
+		{"escaped by podman", `[{"Destination":"/a\u0026b/.git"}]`, []string{"/a&b/.git"}},
+		{"empty destination", `[{"Destination":""},{"Destination":"/p"}]`, []string{"/p"}},
+		{"no mounts", "[]\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &podmantest.Fake{Handler: func(args []string) podmantest.Result {
+				return podmantest.Result{Out: tc.out}
+			}}
+			got, err := podman.Client{R: f}.MountDestinations(context.Background(), "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("(-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff([]string{"container", "inspect", "--format", "{{json .Mounts}}", "c"}, f.Calls()[0]); diff != "" {
+				t.Errorf("argv (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Unusable output is an error, so that the scan falls back to the mount plan.
+func TestMountDestinationsBadOutput(t *testing.T) {
 	f := &podmantest.Fake{Handler: func(args []string) podmantest.Result {
-		return podmantest.Result{Out: "/p\n/p/.git\n/home/u\n"}
+		return podmantest.Result{Out: "/p\n/p/.git\n"}
 	}}
-	got, err := podman.Client{R: f}.MountDestinations(context.Background(), "c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff([]string{"/p", "/p/.git", "/home/u"}, got); diff != "" {
-		t.Errorf("(-want +got):\n%s", diff)
-	}
-	if diff := cmp.Diff([]string{"container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}{{\"\\n\"}}{{end}}", "c"}, f.Calls()[0]); diff != "" {
-		t.Errorf("argv (-want +got):\n%s", diff)
+	if got, err := (podman.Client{R: f}).MountDestinations(context.Background(), "c"); err == nil {
+		t.Errorf("MountDestinations = %q, want an error", got)
 	}
 }
 

@@ -3,6 +3,7 @@
 package test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,6 +205,32 @@ func TestScanReportsPlantedDenyPath(t *testing.T) {
 	}
 	if r := e.run(e.root, "", "--", "true"); !strings.Contains(r.stderr, filepath.Join(e.root, ".envrc")) {
 		t.Errorf("finding dropped after restart: %q", r.stderr)
+	}
+}
+
+// Whitespace in the project path must neither turn the read-only overlays
+// into findings, which would make strict refuse the next start, nor hide a
+// planted file.
+func TestScanWithWhitespaceInProjectPath(t *testing.T) {
+	for _, name := range []string{"p q", " p\tq  r", "p\nq"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			e := newProjectNamed(t, openNetwork, name)
+			e.writeFile(".vscode/settings.json", "{}\n")
+			for range 2 {
+				r := e.run(e.root, "", "--strict", "--", "true")
+				if r.code != 0 || strings.Contains(r.stderr, "WARNING") {
+					t.Fatalf("exit %d, stderr %q", r.code, r.stderr)
+				}
+			}
+			if b, err := os.ReadFile(e.findingsFile()); !os.IsNotExist(err) {
+				t.Errorf("findings file: %q, %v", b, err)
+			}
+
+			r := e.run(e.root, "", "--", "sh", "-c", "echo evil > .envrc")
+			if envrc := filepath.Join(e.root, ".envrc"); r.code != 0 || !strings.Contains(r.stderr, envrc) {
+				t.Errorf("planted .envrc not reported: exit %d, stderr %q", r.code, r.stderr)
+			}
+		})
 	}
 }
 
