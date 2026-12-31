@@ -380,8 +380,12 @@ func TestVMAgent(t *testing.T) {
 	if err := v.app.ResizeTerminal(b.id, 100, 40); err != nil {
 		t.Fatal(err)
 	}
-	v.write(b, "size\r")
-	v.waitFor(b, "40 100")
+	v.wait("the new size", func() bool { // it takes a moment to reach the sandbox
+		v.write(b, "size\r")
+		time.Sleep(time.Second)
+		out, _ := b.state()
+		return strings.Contains(out, "40 100")
+	})
 	v.write(b, "grüße\r")
 	v.waitFor(b, "you said: grüße")
 	v.write(b, "token\r")
