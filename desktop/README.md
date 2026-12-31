@@ -33,7 +33,7 @@ let them fail instead of being skipped when `sshd`, or bash, dash, zsh or fish, 
 
 `make desktop-vm-test` uses a real Linux machine as the remote host: it boots a Fedora VM in a rootless podman container,
 with keys and passwords made for that run, and deletes it afterwards. It needs podman, about 6 GB of disk and, without
-KVM, the better part of an hour. Set `ASB_VM_ACCEL=kvm` if you may use `/dev/kvm`. While you work on a test, keep the VM:
+KVM, about an hour. Set `ASB_VM_ACCEL=kvm` if you may use `/dev/kvm`. While you work on a test, keep the VM:
 
 ```sh
 make build && desktop/test/vm/vm.sh up /tmp/vm      # prints the variables for go test

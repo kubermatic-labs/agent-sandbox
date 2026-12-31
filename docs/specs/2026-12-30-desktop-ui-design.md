@@ -434,8 +434,12 @@ does not get in the way, so a session holder in the CLI is not needed.
 The app was tested against an unprivileged `sshd` with `_remote`, tmux 3.8 and a stand-in for the CLI: a tab attaches
 again by itself after a lost connection, and sessions go on after the app quit.
 
-Still open: a real network with delays, a login through PAM, what happens at the last logout with and without lingering,
-and a full session with a signed-in agent.
+A VM with Fedora 44 was tested as the host, too (section 8). A login with a password through PAM works, and the app does
+not ask again until it disconnects. After the last logout a session goes on with lingering. Without it, systemd ends the
+session about 10 seconds later, and the app lists it as ended with exit code 129. That is also the code after a reboot;
+after a power loss it is -1.
+
+Still open: a real network with delays, and a full session with a signed-in agent.
 
 ## 6. Security
 
