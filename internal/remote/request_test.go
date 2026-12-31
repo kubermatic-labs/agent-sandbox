@@ -201,8 +201,17 @@ func TestCommandList(t *testing.T) {
 func remoteMain(t *testing.T, w string) (code int, stdout, stderr string, ran [][]string) {
 	t.Helper()
 	t.Chdir(t.TempDir()) // restores the directory Main changes
+	// Input that stays open, since the command would end with it.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	in := os.Stdin
-	defer func() { os.Stdin = in }()
+	os.Stdin = pr
+	defer func() {
+		os.Stdin = in
+		_, _ = pw.Close(), pr.Close()
+	}()
 	var out, errb bytes.Buffer
 	code = Main(context.Background(), []string{w}, &out, &errb, func(args []string) int {
 		ran = append(ran, args)
