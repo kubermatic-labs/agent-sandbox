@@ -829,9 +829,12 @@ SIGTERM or SIGHUP (a closed terminal) during a session, it waits for the client 
 the post-session scan. `_end-session` finds the command by its `ASB_SESSION` value and by its parent pid 0: the engine
 starts it from outside the PID namespace, so nothing started inside can be mistaken for it. It sends SIGHUP and SIGCONT
 to the command, the processes in its POSIX session and all their descendants, SIGKILL after 5 s, and fails after 7 s if
-any is left; the wrapper then warns and still scans. This is cleanup, not containment: a process that detached
-beforehand (its own POSIX session and reparented to PID 1) keeps running, as after a normal exit. A SIGHUP ignored at
-start (`nohup`) stays ignored.
+any is left; the wrapper then warns and still scans. The signal may already have killed the command, but not a child
+that ignores it. `_end-session` then starts from the processes with the `ASB_SESSION` value that were reparented to PID 1
+and whose POSIX session leader is dead or outside the PID namespace. In that case a daemon that forked again after
+`setsid` looks the same and ends too. This is cleanup, not containment: a process that detached beforehand (its own
+POSIX session and reparented to PID 1) otherwise keeps running, as after a normal exit. A SIGHUP ignored at start
+(`nohup`) stays ignored.
 
 ### 4.4 Network modes
 
