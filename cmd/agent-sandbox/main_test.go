@@ -437,6 +437,24 @@ func TestSignalContextRouting(t *testing.T) {
 	}
 }
 
+func TestOnlyListsRouting(t *testing.T) {
+	for _, args := range [][]string{
+		{"status"}, {"status", "--all", "--json"}, {"worktree", "list", "--json"},
+		{"prune", "images", "--orphaned", "--dry-run", "--json"},
+	} {
+		if !onlyLists(args) {
+			t.Errorf("a signal to %q would leave its engine command running", args)
+		}
+	}
+	for _, args := range [][]string{
+		nil, {"--", "status"}, {"_proxy"}, {"trust"}, {"stop"}, {"worktree"}, {"worktree", "rm", "list"}, {"prune", "all"}, {"prune", "all", "--yes"},
+	} {
+		if onlyLists(args) {
+			t.Errorf("%q would get cancel-on-signal handling", args)
+		}
+	}
+}
+
 // Every _init argument error is _init output: the Apple wrapper reads the
 // exit status from the last log line, so an error before initd.Main still
 // logs the error and, on the vmnet profile, ends with the marker, whatever the

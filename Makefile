@@ -79,3 +79,5 @@ desktop-lint: ## Lint the desktop app.
 	(cd desktop && go vet ./... && go vet -tags integration ./test)
 	(! grep -rn '"k8c.io/agent-sandbox/\(internal\|cmd\)' desktop --include='*.go')
 	(! grep -rn 'dangerouslySetInnerHTML' desktop/frontend/src)
+	(cd desktop/lint && npm ci --ignore-scripts)
+	(cd desktop/frontend && ../lint/node_modules/.bin/eslint -c ../lint/eslint.config.js src)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -82,13 +83,17 @@ func main() {
 // handles its signals itself (engine.CLI.Stream forwards SIGTERM/SIGHUP;
 // Ctrl-C reaches it through the terminal).
 //
+// Commands that only read the engine's state (onlyLists) are cancelled the same
+// way: engine CLIs run in process groups of their own, so a query that dies on
+// the signal would leave a hanging one behind.
+//
 // Other user commands (trust, prune, build, ...) and hidden internal commands
 // keep the default signal disposition (login restores the terminal itself
 // when a signal arrives during hidden input): _init has its own signal.Notify loop,
 // _proxy must die on SIGTERM so _init notices via SIGCHLD, _session execs,
 // and _sessions, _ready and _end-session are short wrapper commands.
 func runWithSignals(args []string, stderr io.Writer, cmds commands) int {
-	if !usesSignalContext(args) {
+	if !usesSignalContext(args) && !onlyLists(args) {
 		return runContext(context.Background(), args, stderr, cmds)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -189,6 +194,23 @@ func usesSignalContext(args []string) bool {
 		return true
 	}
 	return true
+}
+
+// onlyLists reports whether args invoke a command that asks the engine for its
+// state, changes nothing and never prompts.
+func onlyLists(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "status":
+		return true
+	case "worktree":
+		return len(args) > 1 && args[1] == "list"
+	case "prune":
+		return slices.Contains(args, "--dry-run")
+	}
+	return false
 }
 
 // run executes the CLI without signal handling; tests use it directly.

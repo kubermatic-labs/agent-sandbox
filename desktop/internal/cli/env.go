@@ -51,7 +51,7 @@ func LoginEnv(ctx context.Context, shell, home string) ([]string, error) {
 			env = append(env, kv)
 		}
 	}
-	if lookup(env, "PATH") == "" {
+	if Lookup(env, "PATH") == "" {
 		return nil, errors.New("your login shell sets no PATH")
 	}
 	return env, nil

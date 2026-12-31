@@ -1,147 +1,94 @@
-import { Alert, Button, ConfirmDialog, ListPage, StatusBadge, type ColumnDef, type StatusTone } from '@kubermatic/ui-kit';
-import { useMemo, useState } from 'react';
+import { Alert, Button, EmptyState, ErrorState, PageHeader, Section, Skeleton, StatusBadge } from '@kubermatic/ui-kit';
 
-import { message, stopSandbox, type Sandbox, type Status } from './api';
+import type { Overview, Sandbox } from './api';
+import { FindingsAlert } from './common';
+import { SandboxTable } from './SandboxTable';
 import { folderName, uptime, visible } from './text';
 
-function state(s: Sandbox): { tone: StatusTone; label: string } {
-  if (s.state === 'running') return { tone: 'success', label: 'Running' };
-  if (s.exitCode) return { tone: 'error', label: `Failed (${s.exitCode})` };
-  return { tone: 'neutral', label: 'Stopped' };
-}
-
 interface Props {
-  status?: Status;
+  status?: Overview;
   error?: string;
   updatedAt?: number;
-  refresh: () => Promise<void>;
-  onOpen: (root: string, name: string) => void;
+  refresh: () => Promise<unknown>;
+  onProject: (root: string) => void;
+  onSession: (root: string, sandbox?: Sandbox) => void;
+  onLogs: (sandbox: Sandbox) => void;
   onPick: () => void;
+  onForget: (root: string) => void;
+  onSetup: () => void;
 }
 
-export function SandboxList({ status, error, updatedAt, refresh, onOpen, onPick }: Props) {
-  const [stopping, setStopping] = useState<Sandbox>();
-  const [busy, setBusy] = useState(false);
-  const [stopError, setStopError] = useState<string>();
-
-  const columns = useMemo<ColumnDef<Sandbox>[]>(
-    () => [
-      {
-        id: 'project',
-        header: 'Project',
-        accessorFn: (s) => folderName(s.projectRoot),
-        cell: ({ row: { original: s } }) => (
-          <div>
-            <div className="font-medium">{visible(folderName(s.projectRoot))}</div>
-            <div className="text-muted-foreground text-xs">{visible(s.projectRoot)}</div>
-          </div>
-        ),
-      },
-      { id: 'sandbox', header: 'Sandbox', accessorFn: (s) => visible(s.name) },
-      {
-        id: 'state',
-        header: 'State',
-        accessorFn: (s) => state(s).label,
-        cell: ({ row: { original: s } }) => (
-          <div className="flex gap-2">
-            <StatusBadge tone={state(s).tone} dot>
-              {state(s).label}
-            </StatusBadge>
-            {s.stale && s.state === 'running' && <StatusBadge tone="warning">Stale</StatusBadge>}
-          </div>
-        ),
-      },
-      { id: 'uptime', header: 'Uptime', accessorFn: (s) => (s.state === 'running' ? uptime(s.startedAt, Date.now()) : '–') },
-      { id: 'sessions', header: 'Sessions', accessorFn: (s) => s.sessions ?? '–' },
-      { id: 'git', header: 'Git', accessorFn: (s) => (s.gitMode === 'worktree' ? 'Worktree' : 'Read-only') },
-      {
-        id: 'actions',
-        header: '',
-        enableSorting: false,
-        cell: ({ row: { original: s } }) => (
-          <div className="flex justify-end gap-2">
-            <Button size="sm" variant="outline" onClick={() => onOpen(s.projectRoot, s.name)}>
-              Open session
-            </Button>
-            {s.state === 'running' && (
-              <Button size="sm" variant="ghost" onClick={() => setStopping(s)}>
-                Stop
-              </Button>
-            )}
-          </div>
-        ),
-      },
-    ],
-    [onOpen],
-  );
-
-  const stop = async (s: Sandbox) => {
-    setBusy(true);
-    setStopError(undefined);
-    try {
-      await stopSandbox(s.projectRoot, s.name);
-    } catch (e) {
-      setStopError(message(e));
-    }
-    await refresh();
-    setBusy(false);
-    setStopping(undefined);
-  };
-
-  const sessions = stopping?.sessions;
+/** Every project with its sandboxes, by folder name. */
+export function SandboxList({ status, error, updatedAt, refresh, onProject, onSession, onLogs, onPick, onForget, onSetup }: Props) {
+  const unknown = status?.sandboxes.filter((s) => !s.projectRoot) ?? [];
+  const homeless = status?.findings.filter((f) => !f.projectRoot) ?? [];
   return (
     <div className="flex flex-col gap-4">
-      {stopError && (
-        <Alert tone="error" title="The sandbox could not be stopped">
-          {visible(stopError)}
-        </Alert>
+      <PageHeader title="Sandboxes" description="Every project's sandboxes on this computer." actions={<Button onClick={onPick}>Open project</Button>} />
+      {error && status && <Outdated error={error} updatedAt={updatedAt} />}
+      <FindingsAlert findings={homeless} />
+      {!status && error && <ErrorState title="The sandboxes could not be listed" error={visible(error)} onRetry={() => void refresh()} action={<Button variant="outline" onClick={onSetup}>Check the setup</Button>} />}
+      {!status && !error && <Skeleton className="h-40 w-full" />}
+      {status && !status.projects.length && !unknown.length && (
+        <EmptyState title="No sandboxes yet" description="Open a project to start one." action={<Button onClick={onPick}>Open project</Button>} />
       )}
-      {error && status && (
-        <Alert tone="warning" title="This list is out of date">
-          Last updated {uptime(new Date(updatedAt ?? 0).toISOString(), Date.now())} ago. {visible(error)}
-        </Alert>
+      {status?.projects.map((p) => {
+        const sandboxes = status.sandboxes.filter((s) => s.projectRoot === p.root);
+        const findings = status.findings.filter((f) => f.projectRoot === p.root);
+        const name = visible(folderName(p.root));
+        return (
+          <Section
+            key={p.root}
+            title={
+              <span className="flex items-center gap-2">
+                {name}
+                {p.missing && <StatusBadge tone="neutral">Folder deleted</StatusBadge>}
+                {findings.length > 0 && (
+                  <StatusBadge tone="error">{findings.length === 1 ? '1 finding' : `${findings.length} findings`}</StatusBadge>
+                )}
+              </span>
+            }
+            description={visible(p.root)}
+            actions={
+              <div className="flex gap-2">
+                {!p.missing && (
+                  <Button size="sm" onClick={() => onSession(p.root)}>
+                    New session
+                  </Button>
+                )}
+                <Button size="sm" variant="outline" onClick={() => onProject(p.root)}>
+                  Details
+                </Button>
+                {p.opened && !sandboxes.length && (
+                  <Button size="sm" variant="ghost" onClick={() => onForget(p.root)}>
+                    Remove from list
+                  </Button>
+                )}
+              </div>
+            }
+          >
+            <FindingsAlert findings={findings} />
+            {sandboxes.length ? (
+              <SandboxTable label={`Sandboxes of ${name}`} sandboxes={sandboxes} missing={p.missing} refresh={refresh} onSession={(s) => onSession(p.root, s)} onLogs={onLogs} />
+            ) : (
+              <p className="text-muted-foreground text-sm">No sandboxes.</p>
+            )}
+          </Section>
+        );
+      })}
+      {unknown.length > 0 && (
+        <Section title="Unknown project" description="The project of these sandboxes was never recorded.">
+          <SandboxTable label="Sandboxes of unknown projects" sandboxes={unknown} missing refresh={refresh} onSession={() => {}} onLogs={() => {}} />
+        </Section>
       )}
-      {status?.findings.length ? (
-        <Alert tone="error" title="Check these files before you use them on this computer">
-          <ul>
-            {status.findings.map((f) => (
-              <li key={f.projectId + f.path}>
-                {visible(f.path)}: {visible(f.reason)}
-              </li>
-            ))}
-          </ul>
-        </Alert>
-      ) : null}
-      <ListPage
-        title="Sandboxes"
-        description="Every project's sandboxes on this computer."
-        actions={<Button onClick={onPick}>Open project</Button>}
-        data={status?.sandboxes ?? []}
-        columns={columns}
-        loading={!status && !error}
-        error={status ? undefined : error && visible(error)}
-        onRetry={refresh}
-        getRowId={(s) => s.containerId}
-        emptyMessage="No sandboxes yet. Open a project to start one."
-        caption="Sandboxes"
-        pagination={false}
-      />
-      <ConfirmDialog
-        open={!!stopping}
-        onOpenChange={(open) => !open && setStopping(undefined)}
-        onConfirm={() => stopping && void stop(stopping)}
-        title={`Stop sandbox ${visible(stopping?.name ?? '')} of ${visible(folderName(stopping?.projectRoot ?? ''))}?`}
-        description={
-          sessions === 0
-            ? 'It has no open sessions.'
-            : sessions
-              ? `This ends ${sessions} running ${sessions === 1 ? 'process' : 'processes'} in it.`
-              : 'This ends its sessions.'
-        }
-        confirmLabel="Stop sandbox"
-        tone="destructive"
-        busy={busy}
-      />
     </div>
+  );
+}
+
+export function Outdated({ error, updatedAt }: { error: string; updatedAt?: number }) {
+  return (
+    <Alert tone="warning" title="This page is out of date">
+      Last updated {uptime(new Date(updatedAt ?? 0).toISOString(), Date.now())} ago. {visible(error)}
+    </Alert>
   );
 }

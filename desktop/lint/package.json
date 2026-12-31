@@ -1,0 +1,12 @@
+{
+  "name": "agent-sandbox-desktop-lint",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@kubermatic/eslint-config": "0.2.0",
+    "eslint": "10.17.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0"
+  }
+}

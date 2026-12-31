@@ -778,7 +778,9 @@ signal cancels, second terminates). The session handles its own signals (`Stream
 reaches it through the terminal), and the wrapper is not re-armed after the session: when the session command ran, the
 post-session scan (section 7) runs to the end (bounded by the 15 s engine inspect and state-lock wait), and the wrapper
 exits after it. A session that never started (a cancelled context before its exec, or a failed idle-race restart) leaves
-nothing to scan for. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep the
+nothing to scan for. Commands that only read the engine's state (`status`, `worktree list`, `prune --dry-run`) are also
+cancelled through the context: engine CLIs run in process groups of their own, so one that hangs would otherwise outlive
+the command. Other user subcommands (`trust`, `prune`, `build`, ...) and the hidden internal commands keep the
 default signal disposition: `_init` has its own signal loop, `_proxy` must keep the default SIGTERM disposition so it
 dies and `_init` notices via SIGCHLD, `_session` execs, and `_sessions`/`_ready`/`_end-session` are short wrapper commands. Every non-context
 error while waiting for a freshly started container (probe error, running-check error, exit or timeout) removes the
