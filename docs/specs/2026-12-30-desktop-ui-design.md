@@ -1,7 +1,7 @@
 # agent-sandbox desktop: design
 
 Date: 2026-12-30
-Status: draft for review; phases 1 and 2 and the screens of phase 3 are implemented, except for what section 10 lists as open
+Status: draft for review; phases 1 to 3 are implemented, except for what section 10 lists as open
 Builds on: [agent-sandbox design](2026-11-12-agent-sandbox-design.md), cited below as "main spec"
 
 ## 1. Purpose
@@ -479,6 +479,7 @@ them itself.
 - **Frontend:** component tests with Vitest and Testing Library, as in the UI kit, including hostile strings in every
   field shown. Each screen is also scanned with axe for WCAG 2.2 AA. The tests have no real browser, so contrast in light
   and dark is checked by eye.
+- **Packages:** a workflow installs the RPM and the DEB in clean containers and starts the app there.
 - **End to end:** a manual checklist on Fedora and macOS for each release, since CI has no engine.
 
 `make test lint` stays limited to the CLI. The app gets `make desktop-build`, `desktop-test` and `desktop-lint`, with a
@@ -506,8 +507,9 @@ would have to ship every security fix ourselves.
 ### 9.2 Linux
 
 One RPM and one DEB, for amd64 and arm64. Each contains the app and the CLI (`/usr/bin/agent-sandbox`) and depends on
-podman 5.0 or newer and the distribution's WebKitGTK. Installing the downloaded file with `dnf` or `apt` also installs
-the dependencies.
+podman 5.0 or newer and the distribution's WebKitGTK. The DEB also names `uidmap` and `passt`, which rootless podman
+needs but Debian's podman only recommends. The packages are built on Ubuntu 24.04, whose C library is older than that of
+every supported distribution. Installing the downloaded file with `dnf` or `apt` also installs the dependencies.
 
 Every distribution that packages podman 5.0 or newer is supported; others are ruled out for now, and installation fails
 there with a dependency error. Releases are tested on Fedora, Debian 13 and Ubuntu 26.04, which all qualify. The tests
@@ -536,7 +538,8 @@ enough, it is kept. If it is too old, the user is asked, because an upgrade has 
 running container, including those of other tools.
 
 Signing needs Apple Developer ID certificates for both the app and the installer. They do not exist yet and must be in
-place before the macOS package of phase 3 is published. Until then, macOS builds are for development only.
+place before the macOS package of phase 3 is published. Until then, macOS builds are for development only. Their file
+name contains `UNSIGNED-DEV`.
 
 ### 9.4 Setup page
 
@@ -581,6 +584,7 @@ continue anyway.
   remote hosts (5.7).
 - The CLI inside the packages is the same file as in the CLI archives of that release. Those archives stay available for
   users who do not want the app.
+- So far the workflow only builds and tests the packages. It publishes and uploads nothing.
 - Checksums, SBOMs and Sigstore signatures as for the CLI. The SBOM of the macOS package covers the bundled `container`,
   and its license and notices are included.
 - App and CLI share the repository's version tags.
@@ -599,8 +603,8 @@ continue anyway.
 Phase 1 is several independent pull requests: JSON output, `version`, `logs`, `status --all`, SIGHUP, ending the session
 in the sandbox, and the prune plan check.
 
-Still open in phase 3: the packages, the end-to-end checklist on Fedora and macOS, the decision between Wails and Electron that phase 2
-left open (2.2), signing, the logo, third-party license notices, and publishing.
+Still open in phase 3: the end-to-end checklist on Fedora and macOS, the decision between Wails and Electron that phase 2
+left open (2.2), signing, the logo, third-party license notices in the packages, and publishing.
 
 Phase 1 changes these parts of the main spec: 2.3 (commands), 2.5 (prune), 3.4 (`trust --json`), 4.2 and 4.3 (signals and
 ending a session). Its "single module" statement changes in phase 2. Phase 4 adds `_remote` to its list of hidden commands.
@@ -621,4 +625,4 @@ Open:
 
 1. **Apple signing:** the Developer ID certificates (application and installer) will be created later. They block the
    macOS package in phase 3, not phases 1 and 2.
-2. **Logo and app icon:** needed before the first release (2.4). The app uses a placeholder icon.
+2. **Logo and app icon:** needed before the first release (2.4). The app and the packages use a placeholder icon.

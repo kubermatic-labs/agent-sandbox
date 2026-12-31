@@ -4,7 +4,7 @@ The desktop app for agent-sandbox. It shows the sandboxes of all projects, opens
 logs, worktrees, credential profiles and cleanup. It runs the `agent-sandbox` it finds in your `PATH`, or the one set in
 its settings, and never touches a sandbox itself.
 
-It is not packaged or released yet. The design is in `docs/specs/2026-12-30-desktop-ui-design.md`.
+It is not released yet. The design is in `docs/specs/2026-12-30-desktop-ui-design.md`.
 
 ## Build and run
 
@@ -26,6 +26,36 @@ On macOS the app needs version 26 or newer, as Apple `container` does.
 
 `make desktop-test` and `make desktop-lint` check the code. `go test -tags integration ./test` in `desktop/` runs the
 backend against a real sandbox.
+
+## Packages
+
+`make desktop-packages` builds these in `desktop/dist`:
+
+| On | Result |
+|---|---|
+| Linux | An RPM and a DEB with the app and the CLI. They need podman 5.0 or newer from your distribution |
+| macOS | `agent-sandbox-UNSIGNED-DEV-….pkg`, for development only. There are no certificates to sign it yet, so macOS blocks it until you allow it in System Settings |
+
+Set `VERSION` for another version and `CLI` for another CLI binary. Linux packages work on distributions whose C library
+is not older than the one you build with. `packaging/test-install.sh` installs a package in a clean container and starts
+the app. The workflow `desktop-packages.yml` does all this for each change to the packaging, and publishes nothing.
+
+The icon is a placeholder until there is a logo.
+
+## Remove
+
+Uninstalling removes the app and the CLI, but not your sandboxes. To remove those first, together with the agents'
+history, run this and check what it lists before you confirm:
+
+```sh
+agent-sandbox prune all --all-projects --base --force
+```
+
+`--force` also stops running sandboxes, which ends their sessions.
+
+Then remove the package `agent-sandbox-desktop` with `dnf` or `apt`. On macOS, delete `/Applications/agent-sandbox.app`
+and `/usr/local/bin/agent-sandbox`. Your settings stay in `~/.config/agent-sandbox`. podman or Apple `container` stay as
+well, since other programs may use them; remove them the way you installed them.
 
 ## Results so far
 

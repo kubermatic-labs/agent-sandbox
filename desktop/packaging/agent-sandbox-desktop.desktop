@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=agent-sandbox
+Comment=Run AI coding agents in a per-project sandbox
+Exec=agent-sandbox-desktop
+Icon=agent-sandbox-desktop
+Terminal=false
+Categories=Development;

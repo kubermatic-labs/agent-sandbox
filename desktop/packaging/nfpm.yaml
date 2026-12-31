@@ -1,0 +1,47 @@
+# RPM and DEB with the app and the CLI (docs/specs/2026-12-30-desktop-ui-design.md, 9.2). Built by `make desktop-packages`.
+name: agent-sandbox-desktop
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: devel
+maintainer: Kubermatic <security@kubermatic.com>
+vendor: Kubermatic
+homepage: https://github.com/kubermatic-labs/agent-sandbox
+license: Apache-2.0
+description: |
+  Run AI coding agents in a per-project sandbox
+  The agent-sandbox command and its desktop app. Sandboxes are rootless podman containers.
+contents:
+  - src: ${CLI}
+    dst: /usr/bin/agent-sandbox
+    expand: true
+    file_info: {mode: 0755}
+  - src: desktop/dist/agent-sandbox-desktop
+    dst: /usr/bin/agent-sandbox-desktop
+    file_info: {mode: 0755}
+  - src: desktop/packaging/agent-sandbox-desktop.desktop
+    dst: /usr/share/applications/agent-sandbox-desktop.desktop
+    file_info: {mode: 0644}
+  - src: desktop/packaging/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/agent-sandbox-desktop.png
+    file_info: {mode: 0644}
+  - src: desktop/packaging/icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/agent-sandbox-desktop.svg
+    file_info: {mode: 0644}
+  - src: LICENSE
+    dst: /usr/share/doc/agent-sandbox-desktop/copyright
+    file_info: {mode: 0644}
+overrides:
+  deb:
+    depends:
+      - podman (>= 5.0)
+      # Debian's podman only recommends what rootless containers need.
+      - uidmap
+      - passt
+      - libgtk-4-1
+      - libwebkitgtk-6.0-4
+  rpm:
+    depends:
+      - podman >= 5.0
+      - gtk4
+      - webkitgtk6.0
