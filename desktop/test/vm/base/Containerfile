@@ -1,0 +1,3 @@
+# The base image in the test VM: small, and with a stand-in for the agent.
+FROM registry.fedoraproject.org/fedora:45
+COPY claude /usr/local/bin/claude

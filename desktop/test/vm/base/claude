@@ -1,0 +1,14 @@
+#!/bin/bash
+# Stands in for an agent in the tests: it takes over the screen as agents do,
+# and shows of its credentials only their checksum.
+sum() { printf %s "$1" | sha256sum | cut -c1-64; }
+trap 'printf "\e[?1049l"' EXIT
+printf '\e[?1049h\e[2J\e[H\e[38;2;10;200;30mstand-in agent\e[0m ready ✓\n'
+while read -r line; do
+  case $line in
+    size) stty size ;;
+    token) echo "token $(sum "$CLAUDE_CODE_OAUTH_TOKEN")" ;;
+    exit) exit 7 ;;
+    *) echo "you said: $line" ;;
+  esac
+done

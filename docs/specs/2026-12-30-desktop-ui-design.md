@@ -434,8 +434,12 @@ does not get in the way, so a session holder in the CLI is not needed.
 The app was tested against an unprivileged `sshd` with `_remote`, tmux 3.8 and a stand-in for the CLI: a tab attaches
 again by itself after a lost connection, and sessions go on after the app quit.
 
-Still open: a real network with delays, a login through PAM, what happens at the last logout with and without lingering,
-and a full session with a signed-in agent.
+A VM with Fedora 44 was tested as the host, too (section 8). A login with a password through PAM works, and the app does
+not ask again until it disconnects. After the last logout a session goes on with lingering. Without it, systemd ends the
+session about 10 seconds later, and the app lists it as ended with exit code 129. That is also the code after a reboot;
+after a power loss it is -1.
+
+Still open: a real network with delays, and a full session with a signed-in agent.
 
 ## 6. Security
 
@@ -519,6 +523,10 @@ them itself.
 - **Remote:** tests against a local SSH server cover paths with spaces, quotes and newlines, shells other than bash,
   noisy startup files, a dropped connection, reattaching, an unreachable host, a changed host key and a remote CLI that
   is one version older. The server is an unprivileged `sshd` with keys of its own. Tests without it use a fake `ssh`.
+- **Remote, in a VM:** a workflow boots a Fedora VM with KVM and uses the backend against it, since a server on the same
+  machine shares its kernel, systemd and network. The tests cut the network during a session, log in with a password
+  through PAM, log out with and without lingering, restart the VM, and pass a credential to a stand-in for an agent. The
+  workflow runs when the code for remote hosts changes and every night. Its check is not required yet.
 - **Frontend:** component tests with Vitest and Testing Library, as in the UI kit, including hostile strings in every
   field shown. Each screen is also scanned with axe for WCAG 2.2 AA. The tests have no real browser, so contrast in light
   and dark is checked by eye.
